@@ -94,10 +94,91 @@ struct ElectorSnapshot: Codable, Identifiable, Sendable {
     let nascimento: String
     let credenciado: Bool
     let presente: Bool
+    /// "HH:MM" quando entrou por Solicitação de acesso aprovada (ADR-0017).
+    let credenciadoPorSolicitacaoEm: String?
 
     enum CodingKeys: String, CodingKey {
         case id, nome, nato, nascimento, credenciado, presente
         case localNome = "local_nome"
+        case credenciadoPorSolicitacaoEm = "credenciado_por_solicitacao_em"
+    }
+}
+
+/// Linha da fila única de Solicitações de acesso (BLE + Rede local).
+struct SolicitacaoFilaSnapshot: Codable, Identifiable, Sendable {
+    let id: Int64
+    let electorID: Int64
+    let nome: String
+    let localNome: String
+    let nascimento: String
+    let nato: Bool
+    let noRol: Bool
+    let criadoEm: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, nome, nascimento, nato
+        case electorID = "elector_id"
+        case localNome = "local_nome"
+        case noRol = "no_rol"
+        case criadoEm = "criado_em"
+    }
+}
+
+/// Tentativa barrada por já existir Solicitação ou credenciamento do mesmo nome.
+struct AlertaSolicitacaoSnapshot: Codable, Identifiable, Sendable {
+    let id: Int64
+    let electorID: Int64
+    let nome: String
+    let localNome: String
+    let criadoEm: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, nome
+        case electorID = "elector_id"
+        case localNome = "local_nome"
+        case criadoEm = "criado_em"
+    }
+}
+
+struct ResumoSolicitacoesSnapshot: Codable, Sendable {
+    let credenciados: Int
+    let recusadas: Int
+    let pendentes: Int
+
+    static let vazio = ResumoSolicitacoesSnapshot(credenciados: 0, recusadas: 0, pendentes: 0)
+}
+
+/// A pessoa real chegou à Mesa e o nome já entrou por Solicitação: o remédio é reemitir o Token.
+struct ConflitoSolicitacaoSnapshot: Codable, Sendable {
+    let electorID: Int64
+    let nome: String
+    let localNome: String
+    let credenciadoPorSolicitacaoEm: String
+    let mensagem: String
+
+    enum CodingKeys: String, CodingKey {
+        case nome, mensagem
+        case electorID = "elector_id"
+        case localNome = "local_nome"
+        case credenciadoPorSolicitacaoEm = "credenciado_por_solicitacao_em"
+    }
+}
+
+/// Solicitação de acesso feita por este aparelho (votante BLE).
+struct SolicitacaoSnapshot: Codable, Sendable {
+    let electorID: UInt32
+    let nome: String
+    let foraDoRol: Bool
+    let status: String
+    let token: String?
+    let attempts: Int
+    /// Pedido em andamento para guardar e restaurar ao reabrir o app (vazio quando decidido).
+    var salva: String? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case nome, status, token, attempts, salva
+        case electorID = "elector_id"
+        case foraDoRol = "fora_do_rol"
     }
 }
 
@@ -133,12 +214,24 @@ struct BoardManagementSnapshot: Codable, Sendable {
     let hasOpenRound: Bool
     let canUndo: Bool
     let lastOpDesc: String
+    private let solicitacoesRaw: [SolicitacaoFilaSnapshot]?
+    let solicitacoesAbertas: Bool
+    private let alertasSolicitacaoRaw: [AlertaSolicitacaoSnapshot]?
+    private let resumoSolicitacoesRaw: ResumoSolicitacoesSnapshot?
+
+    var solicitacoes: [SolicitacaoFilaSnapshot] { solicitacoesRaw ?? [] }
+    var alertasSolicitacao: [AlertaSolicitacaoSnapshot] { alertasSolicitacaoRaw ?? [] }
+    var resumoSolicitacoes: ResumoSolicitacoesSnapshot { resumoSolicitacoesRaw ?? .vazio }
 
     enum CodingKeys: String, CodingKey {
         case congress, termos, quorum, locals, electors, positions
         case hasOpenRound = "has_open_round"
         case canUndo = "can_undo"
         case lastOpDesc = "last_op_desc"
+        case solicitacoesRaw = "solicitacoes"
+        case solicitacoesAbertas = "solicitacoes_abertas"
+        case alertasSolicitacaoRaw = "alertas_solicitacao"
+        case resumoSolicitacoesRaw = "resumo_solicitacoes"
     }
 }
 
@@ -164,11 +257,12 @@ struct ActionResult: Codable, Sendable {
     let reportText: String?
     let elections: [ElectionListItem]?
     let atribuicao: AtribuicaoSnapshot?
+    var conflito: ConflitoSolicitacaoSnapshot? = nil
     let send: [OutboundPeer]?
     let state: StateSnapshot
 
     enum CodingKeys: String, CodingKey {
-        case ok, error, send, state, elections, atribuicao
+        case ok, error, send, state, elections, atribuicao, conflito
         case qrVote = "qr_vote"
         case issuedToken = "issued_token"
         case reportText = "report_text"
@@ -231,8 +325,12 @@ struct AnuncioSnapshot: Codable, Sendable {
     let resultVer: UInt32
     let entidadeNome: String
     let cargoNome: String
+    var solicitacoesAbertas: Bool? = nil
+    var foraDoRolPedeUnidade: Bool? = nil
 
     enum CodingKeys: String, CodingKey {
+        case solicitacoesAbertas = "solicitacoes_abertas"
+        case foraDoRolPedeUnidade = "fora_do_rol_pede_unidade"
         case stateVer = "state_ver"
         case electionStatus = "election_status"
         case statusLabel = "status_label"
@@ -396,6 +494,8 @@ struct StateSnapshot: Codable, Sendable {
     let resultadosHistorico: [ResultadoSnapshot]?
     let voteTracker: VoteTrackerSnapshot?
     let tokenValidation: TokenValidationSnapshot?
+    var rol: [VotavelSnapshot]? = nil
+    var solicitacao: SolicitacaoSnapshot? = nil
     let peers: [PeerSnapshot]
     let stats: StatsSnapshot
     let logs: [String]
@@ -416,6 +516,7 @@ struct StateSnapshot: Codable, Sendable {
         case resultadosHistorico = "resultados_historico"
         case voteTracker = "vote_tracker"
         case tokenValidation = "token_validation"
+        case rol, solicitacao
         case peers, stats, logs
     }
 

@@ -318,6 +318,18 @@ func (s *Server) credenciar(w http.ResponseWriter, r *http.Request) {
 	}
 	electorID, _ := strconv.ParseInt(r.FormValue("elector_id"), 10, 64)
 	code, err := s.db().Credenciar(ctx, cong.ID, electorID)
+	if errors.Is(err, store.ErrCredenciadoPorSolicitacao) && r.Header.Get("HX-Request") == "true" {
+		// Conflito (ADR-0017): a pessoa real chegou e o nome já entrou por
+		// Solicitação. Mostra o alerta com a reemissão num toque.
+		el, _ := s.db().GetElector(ctx, electorID)
+		w.Header().Set("HX-Trigger", `{"openToken":true}`)
+		s.render(w, "conflitoSolicitacao", el)
+		return
+	}
+	if errors.Is(err, store.ErrCredenciadoPorSolicitacao) {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
 	if err != nil {
 		http.Error(w, err.Error(), 400)
 		return
@@ -496,5 +508,10 @@ func (s *Server) report(w http.ResponseWriter, r *http.Request) {
 		}
 		cargos = append(cargos, cr)
 	}
-	s.render(w, "report.html", map[string]any{"Congresso": cong, "Quorum": q, "Cargos": cargos})
+	sol, err := s.db().ResumoSolicitacoes(ctx, cong.ID)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	s.render(w, "report.html", map[string]any{"Congresso": cong, "Quorum": q, "Cargos": cargos, "Solicitacoes": sol})
 }

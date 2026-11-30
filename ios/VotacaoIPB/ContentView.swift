@@ -62,6 +62,25 @@ struct ContentView: View {
     @State private var atribuicaoModal: AtribuicaoSnapshot?
     @State private var mostrarQRContingenciaVoto = false
 
+    // Solicitação de acesso do Delegado (ADR-0017)
+    @State private var etapaSemToken: EtapaSemToken = .digitarToken
+    @State private var mostrarStatusSolicitacao = true
+    @State private var buscaRolSolicitacao = ""
+    @State private var foraNome = ""
+    @State private var foraUnidade = ""
+    @State private var foraNascimento = ""
+    @State private var foraNato = false
+    @State private var tokenParaMostrar: (nome: String, token: String)?
+    @State private var confirmarDescartarSolicitacao = false
+    @Environment(\.scenePhase) private var scenePhase
+
+    // Solicitação de acesso na Mesa
+    @State private var solicitacaoEditando: SolicitacaoFilaSnapshot?
+    @State private var editNome = ""
+    @State private var editLocal = ""
+    @State private var editNascimento = ""
+    @State private var editNato = false
+
     // Fluxo da Mesa (3 abas limpas)
     @State private var abaMesa = 0 // 0=Credenciamento/Chamada, 1=Votação, 2=Ata
     @State private var buscaRol = ""
@@ -177,6 +196,69 @@ struct ContentView: View {
         } message: {
             Text("Entregue este código de 4 caracteres ao votante:\n\n\(controller.lastIssuedToken?.token ?? "")")
         }
+        .alert(
+            "Seu Token",
+            isPresented: Binding(
+                get: { tokenParaMostrar != nil },
+                set: { if !$0 { tokenParaMostrar = nil } }
+            )
+        ) {
+            Button("Copiar") {
+                if let tok = tokenParaMostrar?.token {
+                    UIPasteboard.general.string = tok
+                }
+                tokenParaMostrar = nil
+            }
+            Button("Anotei", role: .cancel) { tokenParaMostrar = nil }
+        } message: {
+            Text("A Mesa aprovou a sua Solicitação e você já entrou na eleição.\n\n\(tokenParaMostrar?.token ?? "")\n\nAnote este código: ele não será mostrado de novo e você vai precisar dele se sair do app.")
+        }
+        .alert(
+            "Já credenciado por Solicitação",
+            isPresented: Binding(
+                get: { controller.lastConflito != nil },
+                set: { if !$0 { controller.clearConflito() } }
+            )
+        ) {
+            Button("Reemitir Token") {
+                controller.clearConflito()
+                controller.boardReemitirToken()
+            }
+            Button("Cancelar", role: .cancel) { controller.clearConflito() }
+        } message: {
+            if let c = controller.lastConflito {
+                let quando = c.credenciadoPorSolicitacaoEm.isEmpty ? "" : " às \(c.credenciadoPorSolicitacaoEm)"
+                Text("\(c.nome)\(c.localNome.isEmpty ? "" : " (\(c.localNome))") já entrou por Solicitação de acesso\(quando). Se esta é a pessoa real, reemita o Token para ela: a Presença não sobe e a Reconciliação apura o voto do outro aparelho.")
+            }
+        }
+        .sheet(item: $solicitacaoEditando) { sol in
+            sheetEditarSolicitacao(sol)
+        }
+        .onChange(of: controller.tokenSolicitacaoRecebido?.token) { _, novo in
+            guard novo != nil, let recebido = controller.tokenSolicitacaoRecebido else { return }
+            controller.clearTokenSolicitacao()
+            tokenDigitado = recebido.token
+            tokenSalvo = recebido.token
+            controller.voterValidateToken(recebido.token)
+            tokenParaMostrar = recebido
+        }
+        .onChange(of: scenePhase) { _, fase in
+            if fase == .active {
+                controller.voterConsultarSolicitacao()
+            }
+        }
+        .confirmationDialog(
+            "Descartar o pedido?",
+            isPresented: $confirmarDescartarSolicitacao,
+            titleVisibility: .visible
+        ) {
+            Button("Descartar", role: .destructive) {
+                controller.descartarSolicitacaoGuardada()
+            }
+            Button("Manter", role: .cancel) {}
+        } message: {
+            Text("Se a Mesa aprovar depois, o Token não chegará a este aparelho e você terá de procurar a Mesa.")
+        }
         .confirmationDialog(
             "Sair da eleição?",
             isPresented: $confirmarSaida,
@@ -196,6 +278,9 @@ struct ContentView: View {
         tokenDigitado = ""
         tokenSalvo = ""
         buscaNome = ""
+        etapaSemToken = .digitarToken
+        mostrarStatusSolicitacao = true
+        buscaRolSolicitacao = ""
         escolhaAtual = nil
         confirmandoVoto = false
         mostrarGerenciadorMesa = false
@@ -284,6 +369,35 @@ struct ContentView: View {
                 .padding(18)
                 .background(.white, in: RoundedRectangle(cornerRadius: 16))
                 .shadow(color: .black.opacity(0.05), radius: 8, y: 2)
+
+                if let guardada = controller.solicitacaoGuardada {
+                    VStack(spacing: 10) {
+                        Label("Solicitação aguardando a Mesa", systemImage: "hourglass")
+                            .font(.headline)
+                            .foregroundStyle(verdeIPB)
+                        Text("O seu pedido de acesso (\(guardada.nome)) continua valendo. Entre de novo na eleição para continuar aguardando.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                        Button {
+                            mostrarStatusSolicitacao = true
+                            controller.continuarSolicitacaoGuardada()
+                        } label: {
+                            Text("Continuar aguardando")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        Button("Descartar pedido", role: .destructive) {
+                            confirmarDescartarSolicitacao = true
+                        }
+                        .font(.footnote.weight(.medium))
+                    }
+                    .padding(18)
+                    .background(.white, in: RoundedRectangle(cornerRadius: 16))
+                    .shadow(color: .black.opacity(0.05), radius: 8, y: 2)
+                }
 
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Para a Mesa")
@@ -601,6 +715,8 @@ struct ContentView: View {
             .padding(16)
             .background(.white, in: RoundedRectangle(cornerRadius: 16))
 
+            cartaoSolicitacoesMesa(board)
+
             // Botões de rol e reemissão
             HStack(spacing: 10) {
                 Button {
@@ -654,6 +770,11 @@ struct ContentView: View {
                                     if e.nato {
                                         Text("Nato").font(.caption2.bold()).foregroundStyle(verdeIPB)
                                     }
+                                }
+                                if let em = e.credenciadoPorSolicitacaoEm, !em.isEmpty {
+                                    Label("Por Solicitação às \(em)", systemImage: "iphone.and.arrow.forward")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
                                 }
                             }
                             Spacer()
@@ -852,6 +973,13 @@ struct ContentView: View {
                     Divider()
                 }
 
+                let resumo = board.resumoSolicitacoes
+                if resumo.credenciados + resumo.recusadas + resumo.pendentes > 0 {
+                    Text("Solicitações de acesso: \(resumo.credenciados) credenciado(s), \(resumo.recusadas) recusada(s), \(resumo.pendentes) pendente(s)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
                 let texto = relatorioTexto.isEmpty ? controller.boardGenerateReport() : relatorioTexto
                 ShareLink(item: texto) {
                     Label("Compartilhar Ata / Relatório", systemImage: "square.and.arrow.up")
@@ -875,6 +1003,404 @@ struct ContentView: View {
             .padding(16)
             .background(.white, in: RoundedRectangle(cornerRadius: 16))
         }
+    }
+
+    // MARK: - Solicitação de acesso na Mesa (ADR-0017)
+
+    private func cartaoSolicitacoesMesa(_ board: BoardManagementSnapshot) -> some View {
+        let termos = board.termos
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Solicitações de acesso")
+                    .font(.headline)
+                    .foregroundStyle(verdeIPB)
+                Spacer()
+                if !board.solicitacoes.isEmpty {
+                    Text("\(board.solicitacoes.count)")
+                        .font(.caption.bold())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.orange, in: Capsule())
+                }
+            }
+
+            Toggle(isOn: Binding(
+                get: { board.solicitacoesAbertas },
+                set: { controller.boardDefinirRecebimentoSolicitacoes(aberto: $0) }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(board.solicitacoesAbertas ? "Recebendo Solicitações" : "Recebimento fechado")
+                        .font(.subheadline.weight(.medium))
+                    Text(board.solicitacoesAbertas
+                         ? "Quem não tem Token pode pedir pelo celular."
+                         : "Pedidos novos são recusados; os pendentes continuam aqui.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .tint(verdeIPB)
+
+            ForEach(board.alertasSolicitacao) { alerta in
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Tentativa duplicada às \(alerta.criadoEm)")
+                            .font(.caption.bold())
+                        Text("\(alerta.nome)\(alerta.localNome.isEmpty ? "" : " · \(alerta.localNome)") já tem Solicitação ou credenciamento. Confira com a pessoa.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Dispensar") {
+                        controller.boardDispensarAlertaSolicitacao(id: alerta.id)
+                    }
+                    .font(.caption.bold())
+                }
+                .padding(10)
+                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+            }
+
+            if board.solicitacoes.isEmpty {
+                Text("Nenhuma Solicitação aguardando.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(board.solicitacoes) { sol in
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .top) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(sol.nome)
+                                    .font(.body.weight(.semibold))
+                                HStack(spacing: 6) {
+                                    if !sol.localNome.isEmpty {
+                                        Text(sol.localNome).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    if sol.nato {
+                                        Text("Nato").font(.caption2.bold()).foregroundStyle(verdeIPB)
+                                    }
+                                    if !sol.nascimento.isEmpty {
+                                        Text("Nasc. \(sol.nascimento)").font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                            Spacer()
+                            VStack(alignment: .trailing, spacing: 2) {
+                                Text(sol.noRol ? "No rol" : "Fora do rol")
+                                    .font(.caption2.bold())
+                                    .foregroundStyle(sol.noRol ? verdeIPB : .orange)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(sol.noRol ? verdeSuave : Color.orange.opacity(0.15), in: Capsule())
+                                Text(SolicitacaoAcesso.horario(sol.criadoEm))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        HStack(spacing: 10) {
+                            if sol.noRol {
+                                Button("Aprovar") {
+                                    controller.boardAprovarSolicitacao(id: sol.id)
+                                }
+                                .buttonStyle(.borderedProminent)
+                            } else {
+                                Button("Conferir e aprovar") {
+                                    editNome = sol.nome
+                                    editLocal = sol.localNome
+                                    editNascimento = sol.nascimento
+                                    editNato = sol.nato
+                                    solicitacaoEditando = sol
+                                }
+                                .buttonStyle(.borderedProminent)
+                            }
+                            Button("Recusar", role: .destructive) {
+                                controller.boardRecusarSolicitacao(id: sol.id)
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                        .controlSize(.small)
+                    }
+                    .padding(.vertical, 4)
+                    Divider()
+                }
+            }
+
+            Text("Aprovar \(termos.usaUnidades ? "credencia" : "marca presença") e envia o Token direto ao celular de quem pediu.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .padding(16)
+        .background(.white, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func sheetEditarSolicitacao(_ sol: SolicitacaoFilaSnapshot) -> some View {
+        let termos = controller.state.board?.termos
+        return NavigationStack {
+            Form {
+                Section {
+                    TextField("Nome completo", text: $editNome)
+                    if termos?.usaUnidades == true {
+                        TextField(termos?.unidade ?? "Unidade", text: $editLocal)
+                            .disabled(editNato)
+                        Toggle("Delegado nato", isOn: $editNato)
+                    }
+                    TextField("Nascimento (AAAA-MM-DD, opcional)", text: $editNascimento)
+                        .textInputAutocapitalization(.never)
+                } header: {
+                    Text("Dados informados pelo celular")
+                } footer: {
+                    Text("Confira com a pessoa e corrija se preciso. Aprovar inclui no rol e credencia numa só Operação (desfazível).")
+                }
+            }
+            .navigationTitle("Conferir Solicitação")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancelar") { solicitacaoEditando = nil }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Aprovar") {
+                        controller.boardAprovarSolicitacaoEditada(
+                            id: sol.id,
+                            nome: editNome,
+                            localNome: editNato ? "" : editLocal,
+                            nascimento: editNascimento,
+                            nato: editNato
+                        )
+                        solicitacaoEditando = nil
+                    }
+                    .disabled(editNome.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+    }
+
+    // MARK: - Solicitação de acesso do Delegado (ADR-0017)
+
+    private var recebimentoFechado: Bool {
+        controller.state.anuncio?.solicitacoesAbertas == false
+    }
+
+    private var avisoRecebimentoFechado: some View {
+        Text("A Mesa não está recebendo Solicitações agora. Procure a Mesa para ser credenciado.")
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(.orange)
+            .multilineTextAlignment(.center)
+            .padding(10)
+            .frame(maxWidth: .infinity)
+            .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func botaoVoltarParaToken() -> some View {
+        Button {
+            etapaSemToken = .digitarToken
+        } label: {
+            Label("Já tenho Token", systemImage: "chevron.left")
+                .font(.subheadline.weight(.medium))
+        }
+    }
+
+    private var cartaoRolSolicitacao: some View {
+        let rol = controller.state.rol ?? []
+        let lista = SolicitacaoAcesso.filtrarRol(rol, busca: buscaRolSolicitacao)
+        return VStack(alignment: .leading, spacing: 12) {
+            botaoVoltarParaToken()
+            Text("Encontre o seu nome")
+                .font(.headline)
+            Text("Toque no seu nome para pedir acesso à Mesa. Você pode buscar pelo nome ou pela UMP Local.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+
+            if recebimentoFechado {
+                avisoRecebimentoFechado
+            }
+
+            TextField("Buscar nome ou UMP Local…", text: $buscaRolSolicitacao)
+                .padding(10)
+                .background(fundoPagina, in: RoundedRectangle(cornerRadius: 10))
+                .autocorrectionDisabled()
+
+            if rol.isEmpty {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("Recebendo o rol da Mesa…")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 6)
+            } else if lista.isEmpty {
+                Text("Nenhum nome encontrado.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 6)
+            } else {
+                ForEach(lista.prefix(60)) { v in
+                    Button {
+                        mostrarStatusSolicitacao = true
+                        controller.voterSolicitarAcesso(electorID: v.electorID)
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(v.nome)
+                                    .font(.body.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                if !v.unidade.isEmpty {
+                                    Text(v.unidade).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 6)
+                    }
+                    .disabled(recebimentoFechado)
+                    Divider()
+                }
+            }
+
+            Button {
+                foraNome = buscaRolSolicitacao
+                etapaSemToken = .foraDoRol
+            } label: {
+                Text("Não estou na lista")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+            }
+            .buttonStyle(.bordered)
+            .disabled(recebimentoFechado)
+        }
+        .padding(22)
+        .frame(maxWidth: .infinity)
+        .background(.white, in: RoundedRectangle(cornerRadius: 16))
+        .shadow(color: .black.opacity(0.05), radius: 8, y: 2)
+    }
+
+    private var cartaoForaDoRol: some View {
+        let pedeUnidade = controller.state.anuncio?.foraDoRolPedeUnidade == true
+        let erro = SolicitacaoAcesso.erroForaDoRol(
+            nome: foraNome, unidade: foraUnidade, nato: foraNato, pedeUnidade: pedeUnidade
+        )
+        return VStack(alignment: .leading, spacing: 12) {
+            Button {
+                etapaSemToken = .rol
+            } label: {
+                Label("Voltar à lista", systemImage: "chevron.left")
+                    .font(.subheadline.weight(.medium))
+            }
+            Text("Não estou na lista")
+                .font(.headline)
+            Text("Informe os seus dados. A Mesa confere e, se aprovar, o seu Token chega aqui.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+
+            if recebimentoFechado {
+                avisoRecebimentoFechado
+            }
+
+            TextField("Nome completo", text: $foraNome)
+                .padding(10)
+                .background(fundoPagina, in: RoundedRectangle(cornerRadius: 10))
+            if pedeUnidade {
+                TextField("UMP Local", text: $foraUnidade)
+                    .padding(10)
+                    .background(fundoPagina, in: RoundedRectangle(cornerRadius: 10))
+                    .disabled(foraNato)
+                    .opacity(foraNato ? 0.5 : 1)
+            }
+            TextField("Nascimento (AAAA-MM-DD, opcional)", text: $foraNascimento)
+                .padding(10)
+                .background(fundoPagina, in: RoundedRectangle(cornerRadius: 10))
+                .textInputAutocapitalization(.never)
+                .keyboardType(.numbersAndPunctuation)
+            if pedeUnidade {
+                Toggle("Sou Delegado nato", isOn: $foraNato)
+                    .tint(verdeIPB)
+                Text("Nato: membro por ofício (Diretoria atual e Secretários de Atividades). A Mesa confere.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Button {
+                mostrarStatusSolicitacao = true
+                controller.voterSolicitarAcessoForaDoRol(
+                    nome: foraNome,
+                    localNome: (pedeUnidade && !foraNato) ? foraUnidade : "",
+                    nascimento: foraNascimento,
+                    nato: pedeUnidade && foraNato
+                )
+            } label: {
+                Text("Pedir acesso à Mesa")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(erro != nil || recebimentoFechado)
+
+            if let erro, !foraNome.isEmpty {
+                Text(erro)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+        }
+        .padding(22)
+        .frame(maxWidth: .infinity)
+        .background(.white, in: RoundedRectangle(cornerRadius: 16))
+        .shadow(color: .black.opacity(0.05), radius: 8, y: 2)
+    }
+
+    private func cartaoStatusSolicitacao(_ sol: SolicitacaoSnapshot) -> some View {
+        let aviso = SolicitacaoAcesso.aviso(status: sol.status)
+        return VStack(spacing: 14) {
+            if aviso.aguardando {
+                ProgressView()
+                    .scaleEffect(1.2)
+                    .padding(.top, 6)
+            } else {
+                Image(systemName: aviso.podePedirDeNovo ? "xmark.circle" : "exclamationmark.circle")
+                    .font(.system(size: 40))
+                    .foregroundStyle(.orange)
+            }
+            Text(aviso.titulo)
+                .font(.headline)
+                .multilineTextAlignment(.center)
+            Text(sol.nome)
+                .font(.title3.bold())
+                .foregroundStyle(verdeIPB)
+                .multilineTextAlignment(.center)
+            Text(aviso.texto)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+
+            if aviso.podePedirDeNovo {
+                Button {
+                    mostrarStatusSolicitacao = false
+                    etapaSemToken = sol.foraDoRol ? .foraDoRol : .rol
+                } label: {
+                    Text("Pedir de novo")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            if !aviso.aguardando {
+                Button("Já tenho Token") {
+                    mostrarStatusSolicitacao = false
+                    etapaSemToken = .digitarToken
+                }
+                .font(.subheadline.weight(.medium))
+            }
+        }
+        .padding(22)
+        .frame(maxWidth: .infinity)
+        .background(.white, in: RoundedRectangle(cornerRadius: 16))
+        .shadow(color: .black.opacity(0.05), radius: 8, y: 2)
     }
 
     // MARK: - Fluxo do Delegado / Sócio
@@ -903,7 +1429,15 @@ struct ContentView: View {
                 if !controller.state.paired {
                     cartaoProcurandoOuConfirmandoMesa
                 } else if tokenSalvo.isEmpty {
-                    cartaoDigitarToken
+                    if let sol = controller.state.solicitacao, mostrarStatusSolicitacao {
+                        cartaoStatusSolicitacao(sol)
+                    } else {
+                        switch etapaSemToken {
+                        case .digitarToken: cartaoDigitarToken
+                        case .rol: cartaoRolSolicitacao
+                        case .foraDoRol: cartaoForaDoRol
+                        }
+                    }
                 } else {
                     conteudoVotacaoDelegado
                 }
@@ -1012,6 +1546,17 @@ struct ContentView: View {
             }
             .buttonStyle(.borderedProminent)
             .disabled(tokenDigitado.count != 4)
+
+            Button {
+                buscaRolSolicitacao = ""
+                etapaSemToken = .rol
+            } label: {
+                Text("Não tenho Token")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+            }
+            .buttonStyle(.bordered)
         }
         .padding(22)
         .frame(maxWidth: .infinity)
@@ -1802,6 +2347,12 @@ struct ContentView: View {
         guard let cg = context.createCGImage(scaled, from: scaled.extent) else { return nil }
         return UIImage(cgImage: cg)
     }
+}
+
+private enum EtapaSemToken {
+    case digitarToken
+    case rol
+    case foraDoRol
 }
 
 private struct IdentifiableAtribuicao: Identifiable {

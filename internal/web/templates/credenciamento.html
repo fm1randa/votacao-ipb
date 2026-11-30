@@ -14,6 +14,7 @@
   .cred-row { display:flex; justify-content:space-between; align-items:center; gap:10px;
     border-top:1px solid var(--line); padding:12px 2px; }
   .cred-row .who { cursor:pointer; }
+  #solicitacoes:empty { display:none; }
   #vazio { display:none; color:var(--muted); padding:18px 2px; }
   textarea { width:100%; font-family:var(--sans); font-size:1rem; padding:12px; border-radius:12px;
     border:1.5px solid var(--line); background:var(--surface); color:var(--ink); }
@@ -32,6 +33,11 @@
         <button class="ghost sm" data-modal="m-import" type="button" style="flex:1">Colar lista</button>
         <button class="ghost sm" hx-post="/board/reissue" hx-target="#token-body" hx-swap="innerHTML" style="flex:1">Reemitir token</button>
       </div>
+    </div>
+
+    <div hx-ext="sse" sse-connect="/events">
+      <div class="card" id="solicitacoes" hx-get="/board/solicitacoes/fragment" hx-trigger="load, sse:tick, every 30s"
+           hx-target="this" hx-swap="innerHTML"></div>
     </div>
 
     <div class="card">
@@ -212,12 +218,19 @@
   <div style="text-align:right; flex:none">
     {{if not .E.Credenciado}}
       <button class="sm" hx-post="/board/credenciar" hx-vals='{"elector_id": {{.E.ID}}}' hx-target="#token-body" hx-swap="innerHTML">{{term "credenciar_btn"}}</button>
-    {{else if .E.Presente}}
+    {{else}}
+      {{- if .E.CredenciadoPorSolicitacaoEm}}
+      {{/* Conflito (ADR-0017): se a pessoa real chegar, a Mesa reemite o Token. */}}
+      <span class="pill warn">credenciado por Solicitação às {{.E.CredenciadoPorSolicitacaoEm}}</span>
+      <button class="ghost sm" hx-post="/board/credenciar" hx-vals='{"elector_id": {{.E.ID}}}' hx-target="#token-body" hx-swap="innerHTML">chegou?</button>
+      {{- end}}
+      {{if .E.Presente}}
       <span class="pill on">presente</span>
       <button class="ghost sm" hx-post="/board/presenca" hx-vals='{"elector_id": {{.E.ID}}, "presente": 0}' hx-target="#cred-{{.E.ID}}" hx-swap="outerHTML">saída</button>
-    {{else}}
+      {{else}}
       <span class="pill off">ausente</span>
       <button class="ghost sm" hx-post="/board/presenca" hx-vals='{"elector_id": {{.E.ID}}, "presente": 1}' hx-target="#cred-{{.E.ID}}" hx-swap="outerHTML">reentrada</button>
+      {{end}}
     {{end}}
   </div>
 </div>

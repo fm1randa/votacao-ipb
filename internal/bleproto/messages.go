@@ -13,6 +13,13 @@ import (
 // 0x01 — ANUNCIO_MESA
 // ---------------------------------------------------------------------------
 
+// Bits do byte estado_flags do ANUNCIO_MESA.
+const (
+	anuncioAberturaDeclarada   uint8 = 0x01
+	anuncioSolicitacoesAbertas uint8 = 0x02
+	anuncioForaDoRolUnidade    uint8 = 0x04
+)
+
 // AnuncioMesa carrega o resumo assinado do estado da Eleição difundido pela
 // Mesa (§4.3). Enquanto o escrutínio estiver aberto, carrega apenas progresso
 // (VotaramCount/PresentesCount), nunca placar por candidato (ADR-0001).
@@ -20,28 +27,41 @@ type AnuncioMesa struct {
 	StateVer          uint32
 	ElectionStatus    uint8
 	AberturaDeclarada bool
-	RoundID           uint32
-	EscrutinioNum     uint8
-	VotaramCount      uint16
-	PresentesCount    uint16
-	BallotHash        [32]byte
-	ReceiptsVer       uint32
-	ResultVer         uint32
-	EntidadeNome      string
-	CargoNome         string
-	SignPub           [32]byte
-	EncPub            [32]byte
+	// SolicitacoesAbertas: a Mesa está recebendo Solicitações de acesso
+	// (ADR-0017). Vai no bit 1 do byte `estado_flags` (antigo
+	// `abertura_declarada`, que segue no bit 0 — layout e vetores intactos).
+	SolicitacoesAbertas bool
+	// ForaDoRolPedeUnidade: nos Âmbitos federados o pedido fora do rol traz a
+	// unidade (ou Nato); no local, só o nome (bit 2 do `estado_flags`, #30).
+	ForaDoRolPedeUnidade bool
+	RoundID              uint32
+	EscrutinioNum        uint8
+	VotaramCount         uint16
+	PresentesCount       uint16
+	BallotHash           [32]byte
+	ReceiptsVer          uint32
+	ResultVer            uint32
+	EntidadeNome         string
+	CargoNome            string
+	SignPub              [32]byte
+	EncPub               [32]byte
 }
 
 func (a AnuncioMesa) marshalUnsigned() ([]byte, error) {
 	buf := make([]byte, 0, 180)
 	buf = appendU32(buf, a.StateVer)
 	buf = append(buf, a.ElectionStatus)
+	var estado uint8
 	if a.AberturaDeclarada {
-		buf = append(buf, 1)
-	} else {
-		buf = append(buf, 0)
+		estado |= anuncioAberturaDeclarada
 	}
+	if a.SolicitacoesAbertas {
+		estado |= anuncioSolicitacoesAbertas
+	}
+	if a.ForaDoRolPedeUnidade {
+		estado |= anuncioForaDoRolUnidade
+	}
+	buf = append(buf, estado)
 	buf = appendU32(buf, a.RoundID)
 	buf = append(buf, a.EscrutinioNum)
 	buf = appendU16(buf, a.VotaramCount)
@@ -106,7 +126,9 @@ func UnmarshalAnuncioMesa(payload []byte, expectedSignPub *[32]byte) (AnuncioMes
 	if err != nil {
 		return AnuncioMesa{}, err
 	}
-	a.AberturaDeclarada = ab == 1
+	a.AberturaDeclarada = ab&anuncioAberturaDeclarada != 0
+	a.SolicitacoesAbertas = ab&anuncioSolicitacoesAbertas != 0
+	a.ForaDoRolPedeUnidade = ab&anuncioForaDoRolUnidade != 0
 	if a.RoundID, err = r.u32(); err != nil {
 		return AnuncioMesa{}, err
 	}

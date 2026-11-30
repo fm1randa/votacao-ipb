@@ -259,6 +259,11 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /delegado/logout", s.delegadoLogout)
 	mux.HandleFunc("GET /delegado", s.delegado)
 	mux.HandleFunc("GET /delegado/fragment", s.delegadoFragment)
+	// Solicitação de acesso (ADR-0017): quem não tem Token pede pelo rol e espera.
+	mux.HandleFunc("GET /delegado/solicitar", s.solicitarForm)
+	mux.HandleFunc("POST /delegado/solicitar", s.mut(s.solicitarSubmit))
+	mux.HandleFunc("GET /delegado/aguardando", s.aguardando)
+	mux.HandleFunc("GET /delegado/aguardando/fragment", s.aguardandoFragment)
 	mux.HandleFunc("GET /vote", s.voteForm)
 	mux.HandleFunc("POST /vote", s.mut(s.voteSubmit))
 	// Mesa — onboarding (wizard de 3 passos) e configuração
@@ -296,6 +301,11 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /board/eleicao/encerrar", s.auth(s.mut(s.encerrarEleicao)))
 	mux.HandleFunc("POST /board/eleicao/reabrir", s.auth(s.mut(s.reabrirEleicao)))
 	mux.HandleFunc("POST /board/credenciar", s.auth(s.mut(s.credenciar)))
+	mux.HandleFunc("GET /board/solicitacoes/fragment", s.auth(s.solicitacoesFragment))
+	mux.HandleFunc("POST /board/solicitacoes/aprovar", s.auth(s.mut(s.solicitacaoAprovar)))
+	mux.HandleFunc("POST /board/solicitacoes/recusar", s.auth(s.mut(s.solicitacaoRecusar)))
+	mux.HandleFunc("POST /board/solicitacoes/recebimento", s.auth(s.mut(s.solicitacaoRecebimento)))
+	mux.HandleFunc("POST /board/solicitacoes/alertas/dispensar", s.auth(s.mut(s.solicitacaoAlertaDispensar)))
 	mux.HandleFunc("POST /board/reissue", s.auth(s.mut(s.reissue)))
 	mux.HandleFunc("POST /board/presenca", s.auth(s.mut(s.presenca)))
 	mux.HandleFunc("POST /board/abertura", s.auth(s.mut(s.declararAbertura)))

@@ -65,5 +65,32 @@
   },
   "pedido_sync": {
     "packet_hex": "01060100309a5f7038ea7e945652aabbccdd0102030400000004261de0f90000000300000001"
+  },
+  "solicitacao_acesso": {
+    "elector_id": 3,
+    "reply_seed_hex": "d0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeef",
+    "reply_pub_hex": "6b3ee67463583cbe3dc08fe9d0765c2666ff5210dd527c9d8705e44927c80d55",
+    "pedido_nonce_hex": "2122232425262728",
+    "pedido_id_hex": "0cf0e13c4c43e605",
+    "ephemeral_seed_hex": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+    "packet_hex": "01080500309a5f7009d9502df47ddc2cca31e8e43bbd91dff7e475cca3347eb478107d5bd765aba4ae4a30c35d44c425e56d8b92cffe5eaed3c4d813e0928c0ecbce2552df9361bd7f631ed19df1ca37bc4b11327d28cc793e745da402e393dc483de9c607fd48ddff706b"
+  },
+  "resposta_solicitacao": {
+    "seq": 2,
+    "token": "K7M9",
+    "ephemeral_seed_hex": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+    "packet_hex": "01090500309a5f7062bddbd0249d0cf0e13c4c43e6050000000201358072d6365880d1aeea329adf9121383851ed21a28e3b75e965d0d2cd166254b4dab4f3bd2c6a75725a44e1e6dc5cd9b47b5bfebe30167a021f3c9080aefe9ceb4c4fcb9e8c6856856364c3b4772f9aadfba91fba7e64da72b4002483fb3496a10659e0efec05fa694483687ef0d84a4a2f929908a43eb7021b3408"
+  },
+  "rol": {
+    "packet_hex": "010a0500309a5f7046ad52a14801000000010002000000030c4361696f20506572656972610b4950422043656e7472616c000000040b446f7261204d656e6465730b495042204a617264696e73d60b39ceeb901dededd2070c56e1dd9bd63a5289d77a19616c8702a1340751fb7ff35345730bffe0a592b8bd79f630f747e1b59978607b824f4dd22cbb8b6c08"
+  },
+  "solicitacao_fora_do_rol": {
+    "nome": "Júlia Araújo",
+    "unidade": "UMP Água Viva",
+    "nascimento": "2002-03-04",
+    "nato": false,
+    "pedido_nonce_hex": "3132333435363738",
+    "ephemeral_seed_hex": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+    "packet_hex": "01080500309a5f706b3470c58166dc2cca31e8e43bbd91dff7e475cca3347eb478107d5bd765aba4ae4a30c35d44c74edb8bfc9aa92494f04b778ffe564143b842c013e972bdece728fbca715018d62146757026693cd05c1619b630a9363d3c3f4f4cfcfd12e5459a3239610aa9c438ee9352eaf42c7a0f1db390fed514a5c5edd7410cb33555d5bb779649158737ebb5"
   }
 }

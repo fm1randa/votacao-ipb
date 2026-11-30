@@ -145,3 +145,67 @@ CREATE TABLE IF NOT EXISTS vote (
     CHECK ((kind = 'candidato') = (votee_elector_id IS NOT NULL))
 );
 CREATE INDEX IF NOT EXISTS idx_vote_round ON vote(round_id);
+
+-- Solicitação de acesso (ADR-0017): pedido de credenciamento feito pelo próprio
+-- Delegado (ou Sócio Ativo) pelo celular, que a Mesa aprova ou recusa.
+-- Ciclo de vida: pendente → aprovada | recusada. Uma recusada libera o nome.
+--  * `motivo` distingue a recusa: nulo é recusa da Mesa; 'credenciado_pela_mesa'
+--    é a pendente resolvida porque a Mesa credenciou a pessoa à mão (não conta
+--    como recusa no relatório/ata).
+--  * `elector_id` aponta o nome escolhido no rol (nulo para quem está fora do rol);
+--    `nome`/`local_*`/`nascimento`/`nato` guardam os dados enviados.
+--  * `resgate_hash` = SHA-256 da credencial de resgate aleatória que só quem pediu
+--    tem (cookie HttpOnly na Rede local). O Token nunca passa pela Mesa.
+--  * `token_entregue` guarda o Token só até o resgate (apagado ao resgatar) e fica
+--    FORA dos retratos do Histórico (ver snapshotDomain) — elo Token↔pessoa de
+--    curta duração, equivalente ao Elo A que já existe (ADR-0013).
+CREATE TABLE IF NOT EXISTS solicitacao (
+    id              INTEGER PRIMARY KEY,
+    congress_id     INTEGER NOT NULL REFERENCES congress(id) ON DELETE CASCADE,
+    elector_id      INTEGER REFERENCES elector(id) ON DELETE CASCADE,
+    nome            TEXT    NOT NULL,
+    local_id        INTEGER REFERENCES local(id),
+    local_nome      TEXT    NOT NULL DEFAULT '',
+    nascimento      TEXT,
+    nato            INTEGER NOT NULL DEFAULT 0,
+    status          TEXT    NOT NULL DEFAULT 'pendente'
+                    CHECK (status IN ('pendente', 'aprovada', 'recusada')),
+    criado_em       TEXT    NOT NULL DEFAULT (datetime('now')),
+    resolvido_em    TEXT,
+    motivo          TEXT,
+    resgate_hash    TEXT    NOT NULL UNIQUE,
+    token_entregue  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_solicitacao_elector ON solicitacao(elector_id);
+
+-- Alertas da Solicitação de acesso (ADR-0017): cada tentativa barrada por já
+-- existir Solicitação ou credenciamento para o mesmo nome do rol vira um alerta
+-- para a Mesa (alguém pode estar tentando tomar o lugar de outra pessoa).
+-- Sem FK de propósito: é estado da Mesa, fica fora dos retratos do Histórico e
+-- sobrevive a Desfazer/Restaurar; Reiniciar e Resetar o limpam.
+CREATE TABLE IF NOT EXISTS solicitacao_alerta (
+    id           INTEGER PRIMARY KEY,
+    congress_id  INTEGER NOT NULL,
+    elector_id   INTEGER,
+    nome         TEXT    NOT NULL,
+    local_nome   TEXT    NOT NULL DEFAULT '',
+    criado_em    TEXT    NOT NULL DEFAULT (datetime('now')),
+    dispensado   INTEGER NOT NULL DEFAULT 0
+);
+
+-- Vínculo do pedido recebido pelo BLE Mesh com a Solicitação (ADR-0017, #30),
+-- para que um reinício do app da Mesa não perca quem espera resposta:
+--  * `pedido_id` = trunc64(SHA-256(dom || pedido_nonce)), público na malha;
+--  * `reply_pub` = chave X25519 de quem pediu (o Token é selado para ela);
+--  * `token_selado` = o Token já resgatado, cifrado para `reply_pub` — a Mesa
+--    não consegue abri-lo; o Token em claro sai de `solicitacao.token_entregue`
+--    no mesmo instante (ADR-0013: nada além do que o resgate do #32 já guarda).
+-- Sem FK de propósito (como solicitacao_alerta): fica fora dos retratos e
+-- sobrevive a Desfazer/Restaurar, que recriam as linhas de `solicitacao` com o
+-- mesmo id. Reiniciar e Resetar o limpam.
+CREATE TABLE IF NOT EXISTS solicitacao_ble (
+    pedido_id       BLOB    PRIMARY KEY,
+    solicitacao_id  INTEGER NOT NULL,
+    reply_pub       BLOB    NOT NULL,
+    token_selado    BLOB
+);

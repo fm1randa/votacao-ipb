@@ -97,7 +97,7 @@ func (s *Server) delegado(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	tok := s.requireDelegado(ctx, r)
 	if tok == "" {
-		http.Redirect(w, r, "/delegado/login", http.StatusSeeOther)
+		http.Redirect(w, r, semSessaoDeVotante(r), http.StatusSeeOther)
 		return
 	}
 	data, err := s.delegadoData(ctx, tok)
@@ -113,7 +113,7 @@ func (s *Server) delegadoFragment(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	tok := s.requireDelegado(ctx, r)
 	if tok == "" {
-		w.Header().Set("HX-Redirect", "/delegado/login")
+		w.Header().Set("HX-Redirect", semSessaoDeVotante(r))
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}

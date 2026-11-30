@@ -22,3 +22,47 @@ jobs:
 
       - name: Test (race + coverage)
         run: go test -race -cover ./...
+
+  # App Android (debug, sem assinatura): motor Go via NDK + APK, como no release.
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Motor Go (libvotacao_ble.so)
+        run: bash android/build-go.sh
+
+      - name: APK debug
+        run: cd android && ./gradlew --no-daemon :app:assembleDebug
+
+  # App iOS (simulador, sem assinatura): motor Go como xcframework + xcodebuild.
+  ios:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Motor Go (VotacaoBle.xcframework)
+        run: bash ios/build-go.sh
+
+      - name: Build para o simulador
+        run: |
+          xcodebuild build-for-testing \
+            -project ios/VotacaoIPB.xcodeproj -scheme VotacaoIPB \
+            -destination 'generic/platform=iOS Simulator' \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO

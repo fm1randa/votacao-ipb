@@ -14,11 +14,16 @@ import (
 
 // IngestResult descreve o desfecho da ingestão de um pacote na Mesa.
 type IngestResult struct {
-	Type      uint8   // TypeVotoEnvelope | TypeValidarToken
+	Type      uint8 // TypeVotoEnvelope | TypeValidarToken
 	RoundID   uint32
 	ReceiptID [8]byte
 	Status    uint8 // ReceiptAceito, ReceiptJaVotou, ...
 	NewVote   bool  // true somente quando um voto novo foi persistido no SQLite
+
+	// Solicitação de acesso (TypeSolicitacaoAcesso): a RESPOSTA_SOLICITACAO
+	// assinada a difundir e se uma Solicitação nova entrou na fila do store.
+	Resposta        []byte
+	NovaSolicitacao bool
 }
 
 // BoardEngine é a máquina de estados BLE da Mesa integrada ao *store.Store
@@ -64,6 +69,32 @@ type BoardEngine struct {
 	tokenOrder    [][8]byte
 	tokenRecVer   uint32
 	tokenRecRaw   []byte
+
+	// Rol difundido para a Solicitação de acesso (nomes não credenciados).
+	rolVer  uint32
+	rolHash [32]byte
+	rolRaw  []byte
+
+	// Pedidos recebidos pelo BLE, por pedido_id: cache da última resposta
+	// emitida. O vínculo pedido ↔ Solicitação (e o Token já selado) vive no
+	// store (solicitacao_ble), então um reinício do app não perde ninguém.
+	pedidos map[[8]byte]*pedidoBLE
+	respSeq uint32
+
+	// Contadores (state_ver, rol_ver, seq) começam numa "época" persistida que
+	// cresce a cada abertura do motor: depois de um reinício do app os relays
+	// seguem aceitando as difusões (só aceitam versão maior).
+	epocaCarregada bool
+}
+
+// bitsPorEpoca: cada abertura do motor tem 2^20 emissões de folga por contador
+// antes de alcançar a época seguinte (uma eleição real usa centenas).
+const bitsPorEpoca = 20
+
+type pedidoBLE struct {
+	status      uint8
+	tokenSelado []byte
+	raw         []byte
 }
 
 // NewBoardEngine cria a máquina de estados da Mesa para um getter dinâmico de
@@ -79,6 +110,7 @@ func NewBoardEngine(storeFn func() *store.Store, keys *BoardKeys, onBroadcast fu
 		ramReceipts:   make(map[[32]byte][8]byte),
 		roundReceipts: make(map[[8]byte]uint8),
 		tokenReceipts: make(map[[8]byte]uint8),
+		pedidos:       make(map[[8]byte]*pedidoBLE),
 	}, nil
 }
 
@@ -117,6 +149,20 @@ func (b *BoardEngine) syncFromStoreLocked(ctx context.Context) error {
 		return err
 	}
 
+	abertas, err := st.SolicitacoesAbertas(ctx)
+	if err != nil {
+		return err
+	}
+	if !b.epocaCarregada {
+		epoca, err := st.ProximaVersaoBLE(ctx, "epoca")
+		if err != nil {
+			return err
+		}
+		base := epoca << bitsPorEpoca
+		b.stateVer, b.rolVer, b.respSeq = max(b.stateVer, base), max(b.rolVer, base), max(b.respSeq, base)
+		b.epocaCarregada = true
+	}
+
 	openRound, openPos, hasOpen, err := st.OpenRound(ctx, cong.ID)
 	if err != nil {
 		return err
@@ -124,12 +170,14 @@ func (b *BoardEngine) syncFromStoreLocked(ctx context.Context) error {
 
 	b.stateVer++
 	anuncio := AnuncioMesa{
-		StateVer:          b.stateVer,
-		AberturaDeclarada: cong.AberturaDeclarada,
-		PresentesCount:    clampU16(quorum.Presentes),
-		EntidadeNome:      cong.Nome,
-		SignPub:           b.keys.SignPub,
-		EncPub:            b.keys.EncPub,
+		StateVer:             b.stateVer,
+		AberturaDeclarada:    cong.AberturaDeclarada,
+		PresentesCount:       clampU16(quorum.Presentes),
+		EntidadeNome:         cong.Nome,
+		SolicitacoesAbertas:  !cong.Encerrada && abertas,
+		ForaDoRolPedeUnidade: cong.Ambito != store.AmbitoLocal,
+		SignPub:              b.keys.SignPub,
+		EncPub:               b.keys.EncPub,
 	}
 
 	if hasOpen && !cong.Encerrada {
@@ -169,16 +217,10 @@ func (b *BoardEngine) syncFromStoreLocked(ctx context.Context) error {
 			Votaveis:      make([]VotavelBLE, 0, len(votaveis)),
 		}
 		for _, e := range votaveis {
-			unidade := e.LocalNome
-			if e.SubLocalNome != "" && unidade != "" {
-				unidade = e.SubLocalNome + " · " + unidade
-			} else if e.SubLocalNome != "" {
-				unidade = e.SubLocalNome
-			}
 			ced.Votaveis = append(ced.Votaveis, VotavelBLE{
 				ElectorID: uint32(e.ID),
 				Nome:      e.Nome,
-				Unidade:   unidade,
+				Unidade:   unidadeDe(e),
 			})
 		}
 		hash, err := ced.CanonicalHash()
@@ -271,6 +313,10 @@ func (b *BoardEngine) syncFromStoreLocked(ctx context.Context) error {
 		}
 	}
 
+	if err := b.rebuildRolLocked(ctx, st, cong.ID); err != nil {
+		return err
+	}
+
 	anPkt, err := anuncio.MarshalSigned(b.keys)
 	if err != nil {
 		return err
@@ -360,6 +406,8 @@ func (b *BoardEngine) IngestPacket(ctx context.Context, raw []byte) (IngestResul
 		res, shouldBroadcast, err = b.ingestVoteLocked(ctx, pkt)
 	case TypeValidarToken:
 		res, err = b.ingestValidarTokenLocked(ctx, pkt)
+	case TypeSolicitacaoAcesso:
+		res, err = b.ingestSolicitacaoLocked(ctx, pkt)
 	default:
 		err = ErrPacoteInvalido
 	}
@@ -624,6 +672,9 @@ func (b *BoardEngine) HandleSync(peer PedidoSync) [][]byte {
 	}
 	if len(b.tokenRecRaw) > 0 {
 		out = append(out, append([]byte(nil), b.tokenRecRaw...))
+	}
+	if len(b.rolRaw) > 0 {
+		out = append(out, append([]byte(nil), b.rolRaw...))
 	}
 	if b.hasResultado && b.resultado.ResultVer > peer.ResultVer {
 		out = append(out, append([]byte(nil), b.resultadoRaw...))

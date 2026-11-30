@@ -38,6 +38,9 @@ type Elector struct {
 	Nascimento   sql.NullString
 	Credenciado  bool
 	Presente     bool
+	// CredenciadoPorSolicitacaoEm é o horário (HH:MM) em que entrou por
+	// Solicitação de acesso; vazio se foi credenciado pela Mesa (ADR-0017).
+	CredenciadoPorSolicitacaoEm string
 }
 
 // QuorumInfo alimenta o painel da Mesa. A regra varia por âmbito (Art. 12 §2º, 49):
@@ -400,7 +403,9 @@ func (s *Store) EnsureTokens(ctx context.Context, congressID int64) error {
 
 // electorCols são as colunas padrão de leitura do rol (alias e/l/sl).
 const electorCols = `e.id, e.nome, e.local_id, COALESCE(l.nome,''), e.sub_local_id, COALESCE(sl.nome,''),
-	 e.nato, e.nascimento, e.credenciado, e.presente`
+	 e.nato, e.nascimento, e.credenciado, e.presente,
+	 COALESCE((SELECT so.resolvido_em FROM solicitacao so
+	           WHERE so.elector_id = e.id AND so.status = '` + SolicitacaoAprovada + `' ORDER BY so.id DESC LIMIT 1), '')`
 
 const electorJoins = ` LEFT JOIN local l ON l.id = e.local_id LEFT JOIN local sl ON sl.id = e.sub_local_id`
 
@@ -442,10 +447,11 @@ func (s *Store) queryElectors(ctx context.Context, query string, args ...interfa
 		var e Elector
 		var nato, cred, pres int
 		if err := rows.Scan(&e.ID, &e.Nome, &e.LocalID, &e.LocalNome, &e.SubLocalID, &e.SubLocalNome,
-			&nato, &e.Nascimento, &cred, &pres); err != nil {
+			&nato, &e.Nascimento, &cred, &pres, &e.CredenciadoPorSolicitacaoEm); err != nil {
 			return nil, err
 		}
 		e.Nato, e.Credenciado, e.Presente = nato == 1, cred == 1, pres == 1
+		e.CredenciadoPorSolicitacaoEm = horaLocal(e.CredenciadoPorSolicitacaoEm)
 		out = append(out, e)
 	}
 	return out, rows.Err()
@@ -459,13 +465,14 @@ func (s *Store) queryElectors(ctx context.Context, query string, args ...interfa
 // numa transação. Devolve o código do token. No âmbito local o ato é a Chamada
 // (Art. 86) — muda só a descrição no Histórico.
 func (s *Store) Credenciar(ctx context.Context, congressID, electorID int64) (string, error) {
-	var nome string
-	s.db.QueryRowContext(ctx, `SELECT nome FROM elector WHERE id = ?`, electorID).Scan(&nome)
-	desc := "Credenciou " + nome
-	if cong, err := s.FirstCongress(ctx); err == nil && cong.Ambito == AmbitoLocal {
-		desc = "Registrou na chamada: " + nome
+	// Conflito (ADR-0017): quem já entrou por Solicitação não é credenciado de
+	// novo — a Mesa vê o alerta e reemite o Token (a Presença não sobe).
+	if hhmm, err := s.credenciadoPorSolicitacaoEm(ctx, electorID); err != nil {
+		return "", err
+	} else if hhmm != "" {
+		return "", fmt.Errorf("%w (credenciado por Solicitação às %s)", ErrCredenciadoPorSolicitacao, hhmm)
 	}
-	if err := s.snapshotOp(ctx, desc); err != nil {
+	if err := s.snapshotOp(ctx, s.descCredenciar(ctx, electorID, "")); err != nil {
 		return "", err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -473,7 +480,43 @@ func (s *Store) Credenciar(ctx context.Context, congressID, electorID int64) (st
 		return "", err
 	}
 	defer tx.Rollback()
+	code, err := credenciarTx(ctx, tx, congressID, electorID)
+	if err != nil {
+		return "", err
+	}
+	if err := resolverPendentesDoElector(ctx, tx, electorID); err != nil {
+		return "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	return code, nil
+}
 
+// descCredenciar monta a descrição do Credenciamento no Histórico ("Credenciou
+// Fulano"; no âmbito local, a Chamada). `sufixo` marca a origem, ex.:
+// " (Solicitação de acesso)".
+func (s *Store) descCredenciar(ctx context.Context, electorID int64, sufixo string) string {
+	var nome string
+	s.db.QueryRowContext(ctx, `SELECT nome FROM elector WHERE id = ?`, electorID).Scan(&nome)
+	var ambito string
+	if cong, err := s.FirstCongress(ctx); err == nil {
+		ambito = cong.Ambito
+	}
+	return descCredenciamento(ambito, nome, sufixo)
+}
+
+// descCredenciamento é o texto do Credenciamento no Histórico para `nome`.
+func descCredenciamento(ambito, nome, sufixo string) string {
+	if ambito == AmbitoLocal {
+		return "Registrou na chamada: " + nome + sufixo
+	}
+	return "Credenciou " + nome + sufixo
+}
+
+// credenciarTx marca presença/credenciado e entrega o próximo Token livre dentro
+// de `tx`. Núcleo comum do Credenciar da Mesa e da aprovação de Solicitação.
+func credenciarTx(ctx context.Context, tx *sql.Tx, congressID, electorID int64) (string, error) {
 	res, err := tx.ExecContext(ctx,
 		`UPDATE elector SET credenciado = 1, presente = 1 WHERE id = ? AND congress_id = ?`,
 		electorID, congressID)
@@ -492,13 +535,7 @@ func (s *Store) Credenciar(ctx context.Context, congressID, electorID int64) (st
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", errors.New("não há tokens disponíveis na pilha")
 	}
-	if err != nil {
-		return "", err
-	}
-	if err := tx.Commit(); err != nil {
-		return "", err
-	}
-	return code, nil
+	return code, err
 }
 
 // SetPresente registra saída (false) ou reentrada (true) de alguém já credenciado.

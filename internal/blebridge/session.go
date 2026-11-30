@@ -54,6 +54,9 @@ type ActionResult struct {
 	Error       string              `json:"error,omitempty"`
 	QRVote      string              `json:"qr_vote,omitempty"`       // fallback V1:... ao votar
 	IssuedToken string              `json:"issued_token,omitempty"`  // token entregue no Credenciamento/Reemissão
+	// Conflito: a Mesa tentou credenciar quem já entrou por Solicitação de
+	// acesso (ADR-0017). A UI mostra o alerta e oferece board_reemitir_token.
+	Conflito *ConflitoSolicitacaoSnapshot `json:"conflito,omitempty"`
 	ReportText  string              `json:"report_text,omitempty"`   // ata/relatório pronto para compartilhar
 	Elections   []ElectionListItem  `json:"elections,omitempty"`     // lista de eleições no gerenciador
 	Atribuicao  *AtribuicaoSnapshot `json:"atribuicao,omitempty"`    // texto do GTSI do cargo
@@ -92,6 +95,9 @@ type AnuncioSnapshot struct {
 	ElectionStatus    uint8  `json:"election_status"`
 	StatusLabel       string `json:"status_label"`
 	AberturaDeclarada bool   `json:"abertura_declarada"`
+	SolicitacoesAbertas bool `json:"solicitacoes_abertas"`
+	// Fora do rol pede unidade (ou Nato): Âmbitos federados. No local, só o nome.
+	ForaDoRolPedeUnidade bool `json:"fora_do_rol_pede_unidade"`
 	RoundID           uint32 `json:"round_id"`
 	EscrutinioNum     uint8  `json:"escrutinio_num"`
 	VotaramCount      uint16 `json:"votaram_count"`
@@ -188,6 +194,8 @@ type StateSnapshot struct {
 	ResultadosHistorico []ResultadoSnapshot      `json:"resultados_historico,omitempty"`
 	VoteTracker         *VoteTrackerSnapshot     `json:"vote_tracker,omitempty"`
 	TokenValidation     *TokenValidationSnapshot `json:"token_validation,omitempty"`
+	Rol                 []VotavelSnapshot        `json:"rol,omitempty"`         // nomes que podem pedir acesso
+	Solicitacao         *SolicitacaoSnapshot     `json:"solicitacao,omitempty"` // pedido feito por este aparelho
 	Peers               []PeerSnapshot           `json:"peers"`
 	Stats               StatsSnapshot            `json:"stats"`
 	Logs                []string                 `json:"logs"`
@@ -241,6 +249,7 @@ type Session struct {
 	board       *bleproto.BoardEngine
 	boardDedupe *bleproto.DedupeCache
 	spikeTokens []SpikeTokenInfo
+	rolVerEnviado uint32
 
 	// Servidor HTTP / Rede Local (coexistindo sobre o mesmo *store.Store)
 	lanSrv   *lanHandle
@@ -252,6 +261,7 @@ type Session struct {
 	discovered     *discoveredBoard
 	vote           *pendingVoteState
 	tokenCheck     *pendingTokenCheck
+	sol            *pendingSolicitacao
 	resultadosHist []ResultadoSnapshot
 
 	// Links GATT ativos
@@ -450,6 +460,8 @@ func (s *Session) stopLocked() {
 	s.discovered = nil
 	s.vote = nil
 	s.tokenCheck = nil
+	s.sol = nil
+	s.rolVerEnviado = 0
 	s.resultadosHist = nil
 	clear(s.peers)
 }
@@ -485,6 +497,9 @@ func (s *Session) PeerConnected(peerID string, mtu int) ActionResult {
 			}
 			if res := s.board.ResultadoPacket(); len(res) > 0 {
 				packets = append(packets, res)
+			}
+			if rol := s.board.RolPacket(); len(rol) > 0 {
+				packets = append(packets, rol)
 			}
 			// Envia recibos do escrutínio aberto se existirem.
 			if anPkt, err := bleproto.DecodePacket(s.board.AnuncioPacket()); err == nil {
@@ -624,7 +639,7 @@ func (s *Session) handleBoardPacketLocked(from *peerLink, raw []byte) []Outbound
 		}
 		return nil
 
-	case bleproto.TypeVotoEnvelope, bleproto.TypeValidarToken:
+	case bleproto.TypeVotoEnvelope, bleproto.TypeValidarToken, bleproto.TypeSolicitacaoAcesso:
 		if s.boardDedupe.SeenOrAdd(pkt.Header.PacketID) {
 			return nil
 		}
@@ -637,6 +652,13 @@ func (s *Session) handleBoardPacketLocked(from *peerLink, raw []byte) []Outbound
 		s.logLocked("Mesa ingeriu %s de %s -> %s (novo=%v, recibo=%x)",
 			packetTypeName(res.Type), shortPeerID(from.id), receiptStatusLabel(res.Status),
 			res.NewVote, res.ReceiptID[:4])
+
+		if res.Type == bleproto.TypeSolicitacaoAcesso {
+			if res.NovaSolicitacao {
+				s.broadcastWebIfRunningLocked() // fila da Mesa web ao vivo
+			}
+			return s.broadcastLocked([][]byte{res.Resposta}, "")
+		}
 
 		var bcast [][]byte
 		if rec := s.board.RecibosPacket(res.RoundID); len(rec) > 0 {
@@ -735,6 +757,7 @@ func (s *Session) handleVoterPacketLocked(from *peerLink, raw []byte) []Outbound
 	// e registra resultado assinado no histórico da sessão.
 	s.checkPendingVoteReceiptLocked()
 	s.checkPendingTokenValidationLocked()
+	s.checkSolicitacaoLocked()
 	s.recordResultadoHistoryLocked()
 
 	var out []OutboundPeer
@@ -861,15 +884,19 @@ func (s *Session) TickRetransmit() ActionResult {
 		}
 		return s.okResultLocked(nil)
 	}
-	if s.role != RoleVoter || s.relay == nil || s.vote == nil || s.vote.resolved {
+	if s.role != RoleVoter || s.relay == nil {
 		return s.okResultLocked(nil)
 	}
+	solOut := s.retransmitirSolicitacaoLocked()
+	if s.vote == nil || s.vote.resolved {
+		return s.okResultLocked(solOut)
+	}
 	if len(s.peers) == 0 || s.vote.attempts >= maxRetransmitTries {
-		return s.okResultLocked(nil)
+		return s.okResultLocked(solOut)
 	}
 	now := s.now()
 	if now.Sub(s.vote.lastSentAt) < retransmitInterval {
-		return s.okResultLocked(nil)
+		return s.okResultLocked(solOut)
 	}
 
 	pkt, err := bleproto.SealVoteEnvelope(s.relay.ElectionID, s.relay.EncPub, s.vote.payload)
@@ -888,7 +915,7 @@ func (s *Session) TickRetransmit() ActionResult {
 	out := s.broadcastLocked([][]byte{raw}, "")
 	s.logLocked("Retransmissão idempotente #%d do voto (recibo=%x)",
 		s.vote.attempts, s.vote.receiptID[:4])
-	return s.okResultLocked(out)
+	return s.okResultLocked(append(solOut, out...))
 }
 
 // BoardCloseRound encerra o escrutínio aberto na Mesa, confirma a limpeza de
@@ -1188,6 +1215,18 @@ func (s *Session) snapshotLocked() StateSnapshot {
 			if s.tokenCheck != nil {
 				snap.TokenValidation = s.tokenCheck.snapshot()
 			}
+			if rol, ok := s.relay.RolAtual(); ok {
+				snap.Rol = make([]VotavelSnapshot, 0, len(rol.Nomes))
+				for _, n := range rol.Nomes {
+					snap.Rol = append(snap.Rol, VotavelSnapshot{ElectorID: n.ElectorID, Nome: n.Nome, Unidade: n.Unidade})
+				}
+			}
+			if s.sol != nil {
+				snap.Solicitacao = s.sol.snapshot()
+				if !s.sol.final() {
+					snap.Solicitacao.Salva = s.sol.salvar(s.relay.ElectionID)
+				}
+			}
 		} else if s.discovered != nil {
 			snap.PendingPairing = &PendingPairing{
 				ElectionID:   hex.EncodeToString(s.discovered.electionID[:]),
@@ -1312,6 +1351,8 @@ func toAnuncioSnapshot(a bleproto.AnuncioMesa) *AnuncioSnapshot {
 		ElectionStatus:    a.ElectionStatus,
 		StatusLabel:       electionStatusLabel(a.ElectionStatus),
 		AberturaDeclarada: a.AberturaDeclarada,
+		SolicitacoesAbertas: a.SolicitacoesAbertas,
+		ForaDoRolPedeUnidade: a.ForaDoRolPedeUnidade,
 		RoundID:           a.RoundID,
 		EscrutinioNum:     a.EscrutinioNum,
 		VotaramCount:      a.VotaramCount,
@@ -1433,6 +1474,12 @@ func packetTypeName(t uint8) string {
 		return "PEDIDO_SYNC"
 	case bleproto.TypeValidarToken:
 		return "VALIDAR_TOKEN"
+	case bleproto.TypeSolicitacaoAcesso:
+		return "SOLICITACAO_ACESSO"
+	case bleproto.TypeRespostaSolicitacao:
+		return "RESPOSTA_SOLICITACAO"
+	case bleproto.TypeRol:
+		return "ROL"
 	default:
 		return fmt.Sprintf("TIPO_0x%02x", t)
 	}

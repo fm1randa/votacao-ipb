@@ -41,11 +41,18 @@ A linguagem segue o GTSI da IPB e é toda em **português**. Não invente termos
   (rol/credenciamento/quórum), `positions.go` (cargos/escrutínios), `tally.go`
   (apuração), `operations.go` (Desfazer/Restaurar), `elections.go` (gerenciador
   de arquivos), `ambito.go` (presets por âmbito×sociedade), `atribuicoes.go`
-  (texto do GTSI), `settings.go` (PIN).
+  (texto do GTSI), `settings.go` (PIN), `solicitacoes.go` (Solicitação de
+  acesso: pedir, aprovar, resgatar o Token — ADR-0017), `solicitacoes_regras.go`
+  (recusa, alertas, fora do rol, interruptor, relatório) e `solicitacoes_ble.go`
+  (vínculo do pedido vindo pelo BLE Mesh).
 - `internal/web/` — handlers HTTP, `html/template` embutido + htmx + SSE.
   Rotas em `Routes()` (`web.go`). A mesa fica atrás de PIN (`auth`/`authPIN`).
+  Solicitação de acesso na Rede local: `web_solicitacao.go` (pedido, espera,
+  aprovação) e `web_solicitacao_regras.go` (fila da Mesa), telas em
+  `templates/solicitacao.html`.
 - `internal/bleproto/` — protocolo binário BLE Mesh v1 (ADR-0016): envelopes
   Ed25519 + NaCl Box, fragmentação GATT, dedupe e relay multi-hop.
+  `solicitacao.go`/`board_solicitacao.go`: pacotes e lado da Mesa da Solicitação.
 - `internal/blebridge/` — controlador de sessão unificado compartilhado pelos
   apps móveis (`Session`, gestão completa da Mesa, coexistência BLE + servidor
   HTTP/SSE `internal/web` sobre o mesmo `*store.Store`).

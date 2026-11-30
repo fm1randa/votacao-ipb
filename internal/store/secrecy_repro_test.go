@@ -123,6 +123,34 @@ func deanonLinkCount(t *testing.T, dbPath string) int {
 		}
 	}
 
+	// --- Caminho C: Token guardado numa Solicitação de acesso (ADR-0017) ----
+	// Enquanto não resgatado, solicitacao.token_entregue liga o Token ao nome do
+	// rol (elector_id). Com a salt viva, recompõe-se o vote_key. Tolera ausência
+	// da tabela/coluna.
+	for _, rs := range rounds {
+		rows, err := ro.QueryContext(ctx, `
+			SELECT s.token_entregue FROM solicitacao s
+			WHERE s.elector_id IS NOT NULL AND s.token_entregue IS NOT NULL`)
+		if err != nil {
+			break
+		}
+		for rows.Next() {
+			var tok string
+			if err := rows.Scan(&tok); err != nil {
+				continue
+			}
+			mac := hmac.New(sha256.New, rs.salt)
+			mac.Write([]byte(tok))
+			vk := hex.EncodeToString(mac.Sum(nil))
+			var id int64
+			if ro.QueryRowContext(ctx, `SELECT id FROM vote WHERE round_id = ? AND vote_key = ?`,
+				rs.id, vk).Scan(&id) == nil {
+				linked[id] = true
+			}
+		}
+		rows.Close()
+	}
+
 	return len(linked)
 }
 
@@ -239,4 +267,74 @@ func TestSegredoDoVoto_NaoVazaAposEncerrar(t *testing.T) {
 		t.Fatalf("VAZAMENTO RESIDUAL: %d cédulas ainda ligadas a uma pessoa após encerrar", linked)
 	}
 	t.Log("FECHADO: 0 cédulas religáveis a uma pessoa após o encerramento")
+}
+
+// A Solicitação de acesso (ADR-0017) não abre caminho novo Voto→votante: o
+// Token guardado até o resgate é apagado ao resgatar, nunca vai para os
+// retratos do Histórico e, encerrado o escrutínio, nada religa cédula a pessoa.
+func TestSegredoDoVoto_SolicitacaoDeAcessoNaoAbreCaminhoNovo(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "t.db")
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	cong, err := st.CreateCongress(ctx, AmbitoFederacao, "UMP", "Federação Teste", 2026)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loc, _ := st.AddLocal(ctx, cong, "IP Central", 0)
+	must(t, st.GenerateTokens(ctx, cong, 20))
+	must(t, st.AddPosition(ctx, cong, "Presidente", RolePresidente, 1))
+
+	ids := map[string]int64{}
+	toks := map[string]string{}
+	for _, n := range []string{"Ana", "Bruno", "Caio", "Dora", "Elias"} {
+		id, err := st.AddElector(ctx, cong, n, &loc, nil, false, "1999-01-01")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[n] = id
+		resgate, err := st.SolicitarAcessoPeloRol(ctx, cong, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pend, _ := st.SolicitacoesPendentes(ctx, cong)
+		must(t, st.AprovarSolicitacao(ctx, pend[0].ID))
+		if n == "Elias" {
+			continue // aprovado e ainda não resgatado: o Token segue na linha
+		}
+		r, err := st.ResgatarSolicitacao(ctx, resgate)
+		if err != nil || r.Token == "" {
+			t.Fatalf("resgate de %s: %+v %v", n, r, err)
+		}
+		toks[n] = r.Token
+	}
+	must(t, st.DeclararAbertura(ctx, cong))
+
+	pos, _ := st.Positions(ctx, cong)
+	rd, err := st.AbrirCargo(ctx, cong, pos[0].ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	must(t, st.CastVote(ctx, rd.ID, toks["Ana"], "candidato", ids["Bruno"]))
+	must(t, st.CastVote(ctx, rd.ID, toks["Caio"], "branco", 0))
+	if _, err := st.EncerrarEscrutinio(ctx, rd.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if linked := deanonLinkCount(t, dbPath); linked != 0 {
+		t.Fatalf("VAZAMENTO pela Solicitação de acesso: %d cédulas religáveis após encerrar", linked)
+	}
+
+	// Nenhum retrato do Histórico guarda Token de Solicitação.
+	var n int
+	if err := st.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM operation WHERE snapshot LIKE '%token_entregue%'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("%d retratos do Histórico guardam o Token de uma Solicitação", n)
+	}
 }

@@ -9,7 +9,7 @@ struct BleMotorTests {
         let motor = MotorBleGo()
         let res = motor.verifyVectors()
         #expect(res.ok, "Falha nos vetores v1: \(res.error ?? "")")
-        #expect((res.checks?.count ?? 0) == 5)
+        #expect((res.checks?.count ?? 0) == 8) // 5 originais + 3 da Solicitação de acesso (#29, #30)
     }
 
     @Test("Ciclo real de Eleição (criar, cadastrar, credenciar, reabrir preservando código, encerrar)")

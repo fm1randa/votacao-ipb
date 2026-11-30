@@ -1,0 +1,205 @@
+{{/* Solicitação de acesso (ADR-0017): telas do votante sem Token e a fila da Mesa. */}}
+
+{{define "solicitar.html"}}<!doctype html><html lang="pt-br"><head><title>Não tenho Token</title>{{template "styles"}}
+<style>
+  .sol-row { display:flex; justify-content:space-between; align-items:center; gap:10px;
+    border-top:1px solid var(--line); padding:12px 2px; }
+  .sol-row form { margin:0; flex:none; }
+  .sol-row button { width:auto; margin:0; }
+  #sol-vazio { display:none; color:var(--muted); padding:18px 2px; }
+</style></head>
+<body><div class="wrap stagger">
+  <div class="brand brand--sm"><img src="/assets/img/logo_ipb.png" alt="IPB"></div>
+  <p class="eyebrow">Solicitação de acesso</p>
+  <h1>Encontre seu nome</h1>
+  <p class="mut">Escolha seu nome no rol. A Mesa confere e aprova; depois disso você entra sozinho, sem digitar código.</p>
+  {{if .Erro}}<div class="erro">{{.Erro}}</div>{{end}}
+  {{if .Encerrada}}
+  {{if not .Erro}}<div class="erro">A eleição está encerrada — procure a Mesa.</div>{{end}}
+  {{else if not .Abertas}}
+  {{if not .Erro}}<div class="erro">A Mesa fechou as solicitações de acesso — procure a Mesa.</div>{{end}}
+  {{else}}
+  <div class="card">
+    <input type="search" id="sol-busca" placeholder="buscar seu nome…" autocomplete="off">
+    <div id="sol-lista">
+      {{range .Rol}}
+      <div class="sol-row" data-nome="{{.Nome}}">
+        <div><strong>{{.Nome}}</strong>{{if ne ambito "local"}}<br><span class="mut">{{if .Nato}}nato{{else}}{{.LocalNome}}{{end}}</span>{{end}}</div>
+        <form method="post" action="/delegado/solicitar">
+          <input type="hidden" name="elector_id" value="{{.ID}}">
+          <button type="submit" class="sm">Sou eu</button>
+        </form>
+      </div>
+      {{end}}
+      <div id="sol-vazio">Ninguém encontrado. Use "Não estou na lista" abaixo.</div>
+    </div>
+  </div>
+  <details class="card"{{if .Form.Get "fora_do_rol"}} open{{end}}>
+    <summary><strong>Não estou na lista</strong></summary>
+    <form method="post" action="/delegado/solicitar" style="margin-top:10px">
+      <input type="hidden" name="fora_do_rol" value="1">
+      <label class="mut" for="f-nome">Nome completo</label>
+      <input type="text" id="f-nome" name="nome" required value="{{.Form.Get "nome"}}">
+      {{if ne ambito "local"}}
+        <label class="mut" for="f-igreja" style="display:block; margin-top:10px">{{term "unidade"}}</label>
+        <input type="text" id="f-igreja" name="igreja" list="sol-igrejas" value="{{.Form.Get "igreja"}}"
+          placeholder="escolha da lista ou digite">
+        <datalist id="sol-igrejas">{{range .Locals}}<option value="{{.Nome}}">{{end}}</datalist>
+        <label class="mut" for="f-nasc" style="display:block; margin-top:10px">Nascimento</label>
+        <input type="date" id="f-nasc" name="nascimento" required value="{{.Form.Get "nascimento"}}">
+        <label class="mut" style="display:flex; align-items:center; gap:8px; margin-top:12px">
+          <input type="checkbox" name="nato" value="1" id="f-nato" style="width:20px;height:20px;accent-color:var(--green)">
+          Sou da Diretoria ou Secretário de Atividades (Nato)</label>
+        <p class="mut" style="margin:4px 0 0">Nato não precisa informar {{term "unidade"}}.</p>
+      {{end}}
+      <button type="submit">Pedir acesso à Mesa</button>
+    </form>
+  </details>
+  {{end}}
+  <a class="ghost btn" href="/delegado/login">Voltar</a>
+  <script>
+    var busca = document.getElementById('sol-busca');
+    function norm(s){ return s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase(); }
+    function apply(){
+      var q = norm(busca.value || ''), n = 0;
+      document.querySelectorAll('.sol-row').forEach(function(r){
+        var show = norm(r.dataset.nome).includes(q); r.style.display = show ? '' : 'none'; if (show) n++;
+      });
+      document.getElementById('sol-vazio').style.display = n ? 'none' : 'block';
+    }
+    if (busca) { busca.addEventListener('input', apply); apply(); }
+    var nato = document.getElementById('f-nato'), igreja = document.getElementById('f-igreja');
+    if (nato && igreja) nato.addEventListener('change', function(){
+      igreja.disabled = nato.checked; if (nato.checked) igreja.value = ''; });
+    document.querySelectorAll('.sol-row form').forEach(function(f){
+      f.addEventListener('submit', function(e){
+        if (!confirm('Confirmar que você é ' + f.closest('.sol-row').dataset.nome + '?')) e.preventDefault();
+      });
+    });
+  </script>
+</div></body></html>{{end}}
+
+{{define "aguardando.html"}}<!doctype html><html lang="pt-br"><head><title>Aguardando a Mesa</title>{{template "styles"}}{{template "htmxjs"}}</head>
+<body><div class="wrap stagger">
+  <div class="brand brand--sm"><img src="/assets/img/logo_ipb.png" alt="IPB"></div>
+  <p class="eyebrow">Solicitação de acesso</p>
+  {{if eq .Status "pendente"}}
+  <div hx-ext="sse" sse-connect="/events">
+    <div hx-get="/delegado/aguardando/fragment" hx-trigger="sse:tick, every 15s" hx-target="this" hx-swap="innerHTML">
+      {{template "aguardandoLive" .}}
+    </div>
+  </div>
+  {{else}}
+  {{/* Tela terminal: não consulta mais o status (evita recarregar à toa). */}}
+  {{template "aguardandoLive" .}}
+  {{end}}
+</div></body></html>{{end}}
+
+{{define "aguardandoLive"}}
+  {{if eq .Status "pendente"}}
+    <h1>Aguardando a Mesa</h1>
+    <div class="card">
+      <div class="row">
+        <p style="margin:0">Seu pedido chegou. Deixe esta tela aberta: quando a Mesa aprovar, você entra sozinho.</p>
+        <span class="dot" style="background:var(--gold)" title="aguardando"></span>
+      </div>
+    </div>
+    <p class="mut">Pode recarregar a página — você não perde o seu lugar na fila.</p>
+  {{else if eq .Status "recusada"}}
+    <h1>Recusada — procure a Mesa</h1>
+    <div class="card"><p style="margin:0">A Mesa recusou sua solicitação de acesso. Procure a Mesa; se foi um engano, você pode pedir de novo.</p></div>
+    <a class="btn" href="/delegado/solicitar">Pedir de novo</a>
+    <a class="ghost btn" href="/">Início</a>
+  {{else if eq .Status "credenciado_pela_mesa"}}
+    <h1>Você já foi credenciado pela Mesa — use o Token que recebeu</h1>
+    <div class="card"><p style="margin:0">A Mesa credenciou você pessoalmente enquanto o pedido esperava. Entre com o Token que a Mesa lhe entregou.</p></div>
+    <a class="btn" href="/delegado/login">Entrar com o Token</a>
+  {{else}}
+    <h1>Procure a Mesa</h1>
+    <div class="card"><p style="margin:0">Seu acesso já foi entregue. Se você não está conseguindo votar, procure a Mesa.</p></div>
+    <a class="ghost btn" href="/">Início</a>
+  {{end}}
+{{end}}
+
+{{define "acesso_aprovado.html"}}<!doctype html><html lang="pt-br"><head><title>Acesso aprovado</title>{{template "styles"}}</head>
+<body><div class="wrap">
+  <div class="card stagger" style="text-align:center; margin-top:36px">
+    <p class="eyebrow">Acesso aprovado</p>
+    <h2 style="margin-top:0">Este é o seu código</h2>
+    <p class="big" style="letter-spacing:.12em">{{.Token}}</p>
+    <p class="mut">Ele aparece só agora. Guarde-o de cabeça: serve para entrar de novo em outro aparelho. Não mostre a ninguém.</p>
+    <a class="btn" href="/delegado" style="margin-top:14px">Entrar</a>
+  </div>
+</div></body></html>{{end}}
+
+{{/* Fila da Mesa (tela de Credenciamento). Nunca mostra Token. */}}
+{{define "solicitacoesFila"}}
+  <div class="row" style="gap:8px; align-items:center">
+    <p class="eyebrow" style="margin:0; flex:1">Solicitações de acesso{{if .Pendentes}} · {{len .Pendentes}}{{end}}</p>
+    {{if .Abertas}}<span class="pill on">abertas</span>
+      <button class="ghost sm" style="width:auto; margin:0" hx-post="/board/solicitacoes/recebimento" hx-vals='{"aberto": 0}'
+        hx-target="#solicitacoes" hx-swap="innerHTML">Fechar</button>
+    {{else}}<span class="pill off">fechadas</span>
+      <button class="sm" style="width:auto; margin:0" hx-post="/board/solicitacoes/recebimento" hx-vals='{"aberto": 1}'
+        hx-target="#solicitacoes" hx-swap="innerHTML">Abrir</button>
+    {{end}}
+  </div>
+  {{range .Alertas}}
+  <div class="erro" style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-top:10px">
+    <span><strong>Tentativa repetida</strong> para {{.Nome}}{{if and (ne ambito "local") .LocalNome}} ({{.LocalNome}}){{end}} às {{.CriadoEm}} — alguém pode estar usando o nome de outra pessoa.</span>
+    <button class="ghost sm" style="width:auto; margin:0; flex:none" hx-post="/board/solicitacoes/alertas/dispensar"
+      hx-vals='{"id": {{.ID}}}' hx-target="#solicitacoes" hx-swap="innerHTML">Ok</button>
+  </div>
+  {{end}}
+  {{range .Pendentes}}
+    {{if .NoRol}}
+    <div class="cred-row">
+      <div><strong>{{.Nome}}</strong>
+        <br><span class="mut">{{if ne ambito "local"}}{{if .Nato}}nato{{else}}{{.LocalNome}}{{end}} · {{end}}{{if .Nascimento.Valid}}{{dataBR .Nascimento.String}} · {{end}}{{.CriadoEm}} · no rol</span></div>
+      <div style="flex:none; display:flex; gap:6px">
+        <button class="sm" style="width:auto; margin:0" hx-post="/board/solicitacoes/aprovar" hx-vals='{"id": {{.ID}}}'
+          hx-target="#solicitacoes" hx-swap="innerHTML">Aprovar</button>
+        <button class="ghost sm" style="width:auto; margin:0" hx-post="/board/solicitacoes/recusar" hx-vals='{"id": {{.ID}}}'
+          hx-target="#solicitacoes" hx-swap="innerHTML" hx-confirm="Recusar a solicitação de {{.Nome}}?">Recusar</button>
+      </div>
+    </div>
+    {{else}}
+    <form class="cred-row" style="flex-wrap:wrap" hx-post="/board/solicitacoes/aprovar" hx-target="#solicitacoes" hx-swap="innerHTML">
+      <input type="hidden" name="id" value="{{.ID}}">
+      <div style="flex:1 1 100%"><span class="pill warn">fora do rol</span> <span class="mut">{{.CriadoEm}} · confira e corrija antes de aprovar</span></div>
+      <input type="text" name="nome" value="{{.Nome}}" required aria-label="Nome" style="flex:1 1 200px">
+      {{if ne ambito "local"}}
+        <input type="text" name="igreja" value="{{.LocalNome}}" list="igrejas" aria-label="{{term "unidade"}}"
+          placeholder="{{term "unidade"}}" style="flex:1 1 160px">
+        <input type="date" name="nascimento" value="{{if .Nascimento.Valid}}{{.Nascimento.String}}{{end}}" aria-label="Nascimento" style="flex:1 1 140px">
+        <label class="mut" style="display:flex; align-items:center; gap:6px">
+          <input type="checkbox" name="nato" value="1"{{if .Nato}} checked{{end}} style="width:18px;height:18px;accent-color:var(--green)"> Nato</label>
+      {{end}}
+      <div style="flex:none; display:flex; gap:6px">
+        <button type="submit" class="sm" style="width:auto; margin:0">Incluir e aprovar</button>
+        <button type="button" class="ghost sm" style="width:auto; margin:0" hx-post="/board/solicitacoes/recusar" hx-vals='{"id": {{.ID}}}'
+          hx-target="#solicitacoes" hx-swap="innerHTML" hx-confirm="Recusar a solicitação de {{.Nome}}?">Recusar</button>
+      </div>
+    </form>
+    {{end}}
+  {{end}}
+{{- end}}
+
+{{/* resposta da aprovação: fila + linha do rol (ou o rol inteiro, se a pessoa
+     é nova) + contadores (OOB). Sem Token. */}}
+{{define "solicitacaoAprovada" -}}
+  {{template "solicitacoesFila" .}}
+  {{- if .Row}}{{if .Row.ID}}{{template "credRow" (dict "E" .Row "OOB" true)}}{{end}}{{end -}}
+  {{- if .Electors}}<div id="lista-wrap" hx-swap-oob="innerHTML">{{template "credLista" .}}</div>{{end -}}
+  <div id="cred-counts" hx-swap-oob="innerHTML">{{template "credCounts" .Quorum}}</div>
+{{- end}}
+
+{{/* Conflito (ADR-0017): a Mesa tentou credenciar quem já entrou por Solicitação. */}}
+{{define "conflitoSolicitacao"}}
+  <p class="eyebrow">Atenção</p>
+  <h2 style="margin-top:0">{{.Nome}} já entrou</h2>
+  <p>Este nome foi credenciado por Solicitação às {{.CredenciadoPorSolicitacaoEm}}.</p>
+  <p class="mut">Se esta é a pessoa real, reemita o Token. A presença não sobe: se quem pediu no lugar dela votar, a conferência (depositados &gt; presentes) acusa.</p>
+  <button type="button" hx-post="/board/reissue" hx-target="#token-body" hx-swap="innerHTML">Reemitir Token</button>
+  <button type="button" class="ghost" data-close>Cancelar</button>
+{{end}}

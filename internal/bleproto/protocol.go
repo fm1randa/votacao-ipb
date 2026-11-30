@@ -32,8 +32,8 @@ const (
 	DefaultTTL      uint8 = 5
 	MaxTTL          uint8 = 7
 
-	HeaderSize    = 14
-	MaxPacketSize = 32 * 1024 // 32 KiB — limite contra exaustão de memória
+	HeaderSize           = 14
+	MaxPacketSize        = 32 * 1024 // 32 KiB — limite contra exaustão de memória
 	FlagCompressed uint8 = 0x01
 )
 
@@ -46,6 +46,11 @@ const (
 	TypeResultado    uint8 = 0x05
 	TypePedidoSync   uint8 = 0x06
 	TypeValidarToken uint8 = 0x07
+
+	// Solicitação de acesso (ADR-0017).
+	TypeSolicitacaoAcesso   uint8 = 0x08
+	TypeRespostaSolicitacao uint8 = 0x09
+	TypeRol                 uint8 = 0x0A
 )
 
 // Estados da Eleição no ANUNCIO_MESA (§4.3).
@@ -82,6 +87,11 @@ const (
 	DomainVoto         = "votacao-ipb-v1-voto"
 	DomainValidarToken = "votacao-ipb-v1-token"
 	DomainReciboHash   = "votacao-ipb-v1-recibo"
+
+	DomainSolicitacao = "votacao-ipb-v1-solicitacao"
+	DomainResposta    = "votacao-ipb-v1-resposta"
+	DomainRol         = "votacao-ipb-v1-rol"
+	DomainPedidoHash  = "votacao-ipb-v1-pedido"
 )
 
 // Erros do protocolo.
