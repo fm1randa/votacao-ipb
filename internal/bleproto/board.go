@@ -142,6 +142,11 @@ func (b *BoardEngine) syncFromStoreLocked(ctx context.Context) error {
 		return err
 	}
 
+	abertas, err := st.SolicitacoesAbertas(ctx)
+	if err != nil {
+		return err
+	}
+
 	openRound, openPos, hasOpen, err := st.OpenRound(ctx, cong.ID)
 	if err != nil {
 		return err
@@ -153,8 +158,7 @@ func (b *BoardEngine) syncFromStoreLocked(ctx context.Context) error {
 		AberturaDeclarada: cong.AberturaDeclarada,
 		PresentesCount:    clampU16(quorum.Presentes),
 		EntidadeNome:      cong.Nome,
-		// TODO(#28): somar o interruptor de recebimento quando existir no store.
-		SolicitacoesAbertas: !cong.Encerrada,
+		SolicitacoesAbertas: !cong.Encerrada && abertas,
 		SignPub:             b.keys.SignPub,
 		EncPub:              b.keys.EncPub,
 	}

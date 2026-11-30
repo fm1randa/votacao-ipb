@@ -1,6 +1,7 @@
 package blebridge
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -260,5 +261,40 @@ func TestSolicitacaoBLE_DesfazerAprovacaoVoltaAPendenteENovaAprovacaoEntregaOutr
 	entregaEmMalha(t, nodes, toQueue("mesa", mesa.BoardAprovarSolicitacao(id).Send))
 	if s := delegado.State().Solicitacao; s.Status != "aprovada" || len(s.Token) != 4 {
 		t.Fatalf("nova aprovação deveria entregar Token, veio %+v", s)
+	}
+}
+
+func TestRecebimentoFechadoApareceNoAnuncioERespondeFechada(t *testing.T) {
+	mesa := mesaComNovosNoRol(t, "Bia Atrasada")
+	delegado := NewSession()
+	defer mesa.Stop()
+	defer delegado.Stop()
+	delegado.StartVoter(mesa.State().PairingURI)
+	nodes := map[string]*Session{"mesa": mesa, "delegado": delegado}
+	var q []queuedFrame
+	q = append(q, toQueue("mesa", mesa.PeerConnected("delegado", 185).Send)...)
+	q = append(q, toQueue("delegado", delegado.PeerConnected("mesa", 185).Send)...)
+	entregaEmMalha(t, nodes, q)
+	eid := idNoRol(t, delegado, "Bia Atrasada")
+
+	// Pedido já em trânsito quando a Mesa fecha o recebimento.
+	sol := delegado.VoterSolicitarAcesso(eid)
+	if err := mesa.st.DefinirSolicitacoesAbertas(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	entregaEmMalha(t, nodes, toQueue("delegado", sol.Send))
+	if s := delegado.State().Solicitacao; s == nil || s.Status != "fechada" {
+		t.Fatalf("esperava resposta FECHADA, veio %+v", s)
+	}
+
+	mesa.mu.Lock()
+	sync := mesa.syncBoardAndBroadcastLocked("recebimento fechado")
+	mesa.mu.Unlock()
+	entregaEmMalha(t, nodes, toQueue("mesa", sync.Send))
+	if an := delegado.State().Anuncio; an == nil || an.SolicitacoesAbertas {
+		t.Fatalf("ANUNCIO_MESA deveria informar recebimento fechado: %+v", an)
+	}
+	if r := delegado.VoterSolicitarAcesso(eid); r.OK {
+		t.Fatal("com o recebimento fechado o app deveria barrar antes de enviar")
 	}
 }

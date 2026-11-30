@@ -49,6 +49,8 @@ func (b *BoardEngine) ingestSolicitacaoLocked(ctx context.Context, pkt Packet) (
 		res.NovaSolicitacao = true
 	case errors.Is(err, store.ErrSolicitacaoDuplicada):
 		p.status = SolicitacaoStatusDuplicada
+	case errors.Is(err, store.ErrSolicitacoesFechadas):
+		p.status = SolicitacaoStatusFechada
 	case errors.Is(err, store.ErrEleicaoEncerrada):
 		p.status = SolicitacaoStatusEncerrada
 	default:
