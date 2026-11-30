@@ -421,11 +421,99 @@ class BleMeshManager(
         )
     }
 
-    fun boardCredenciar(electorId: Long): String {
+    /**
+     * Credencia pelo rol. Se o nome já entrou por Solicitação de acesso, volta
+     * ok=false com `conflito` (ADR-0017): a UI mostra o alerta e oferece reemitir.
+     */
+    fun boardCredenciar(electorId: Long): ActionResult {
         lastError = ""
         val res = BleEngine.dispatch(JSONObject().put("cmd", "board_credenciar").put("elector_id", electorId))
         applyAction(res)
-        return if (res.ok) res.issuedToken else ""
+        if (res.conflito != null) {
+            lastError = ""
+            onUpdate()
+        }
+        return res
+    }
+
+    // --- Solicitação de acesso (ADR-0017) ---
+
+    fun boardAprovarSolicitacao(id: Long) {
+        lastError = ""
+        applyAction(BleEngine.dispatch(JSONObject().put("cmd", "board_aprovar_solicitacao").put("solicitacao_id", id)))
+    }
+
+    fun boardAprovarSolicitacaoEditada(id: Long, nome: String, localNome: String, nascimento: String, nato: Boolean) {
+        lastError = ""
+        applyAction(
+            BleEngine.dispatch(
+                JSONObject()
+                    .put("cmd", "board_aprovar_solicitacao_editada")
+                    .put("solicitacao_id", id)
+                    .put("nome", nome)
+                    .put("local_nome", localNome)
+                    .put("nascimento", nascimento)
+                    .put("nato", nato)
+            )
+        )
+    }
+
+    fun boardRecusarSolicitacao(id: Long) {
+        lastError = ""
+        applyAction(BleEngine.dispatch(JSONObject().put("cmd", "board_recusar_solicitacao").put("solicitacao_id", id)))
+    }
+
+    fun boardDefinirRecebimentoSolicitacoes(aberto: Boolean) {
+        lastError = ""
+        applyAction(
+            BleEngine.dispatch(JSONObject().put("cmd", "board_definir_recebimento_solicitacoes").put("aberto", aberto))
+        )
+    }
+
+    fun boardDispensarAlertaSolicitacao(alertaId: Long) {
+        lastError = ""
+        applyAction(
+            BleEngine.dispatch(JSONObject().put("cmd", "board_dispensar_alerta_solicitacao").put("alerta_id", alertaId))
+        )
+    }
+
+    fun voterSolicitarAcesso(electorId: Long) {
+        lastError = ""
+        applyAction(BleEngine.dispatch(JSONObject().put("cmd", "voter_solicitar_acesso").put("elector_id", electorId)))
+    }
+
+    fun voterSolicitarAcessoForaDoRol(nome: String, localNome: String, nascimento: String, nato: Boolean) {
+        lastError = ""
+        applyAction(
+            BleEngine.dispatch(
+                JSONObject()
+                    .put("cmd", "voter_solicitar_acesso_fora_do_rol")
+                    .put("nome", nome)
+                    .put("local_nome", localNome)
+                    .put("nascimento", nascimento)
+                    .put("nato", nato)
+            )
+        )
+    }
+
+    fun voterConsultarSolicitacao() {
+        lastError = ""
+        applyAction(BleEngine.dispatch(JSONObject().put("cmd", "voter_consultar_solicitacao")))
+    }
+
+    /** Retoma o pedido guardado no aparelho (mesma eleição) sem criar outro. */
+    fun voterRestaurarSolicitacao(salva: String): Boolean {
+        val res = BleEngine.dispatch(
+            JSONObject().put("cmd", "voter_restaurar_solicitacao").put("solicitacao_salva", salva)
+        )
+        if (!res.ok) {
+            // Pedido de outra eleição ou ilegível: não é erro para o usuário.
+            state = res.state
+            onUpdate()
+            return false
+        }
+        applyAction(res)
+        return true
     }
 
     fun boardSetPresente(electorId: Long, presente: Boolean) {

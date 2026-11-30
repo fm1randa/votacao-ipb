@@ -1223,6 +1223,9 @@ func (s *Session) snapshotLocked() StateSnapshot {
 			}
 			if s.sol != nil {
 				snap.Solicitacao = s.sol.snapshot()
+				if !s.sol.final() {
+					snap.Solicitacao.Salva = s.sol.salvar(s.relay.ElectionID)
+				}
 			}
 		} else if s.discovered != nil {
 			snap.PendingPairing = &PendingPairing{

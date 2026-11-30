@@ -29,6 +29,9 @@ type SolicitacaoSnapshot struct {
 	Status    string `json:"status"` // enviando | pendente | aprovada | recusada | duplicada | fechada | encerrada | invalida
 	Token     string `json:"token,omitempty"`
 	Attempts  int    `json:"attempts"`
+	// Salva: pedido em andamento para o app guardar e restaurar ao reabrir
+	// (voter_restaurar_solicitacao). Vazio quando o pedido já terminou.
+	Salva string `json:"salva,omitempty"`
 }
 
 // SolicitacaoFilaSnapshot é uma linha da fila de Solicitações na Mesa.

@@ -193,6 +193,7 @@ func (s *Session) Dispatch(rawJSON string) ActionResult {
 		SolicitacaoID int64 `json:"solicitacao_id"`
 		AlertaID      int64 `json:"alerta_id"`
 		Aberto        bool  `json:"aberto"`
+		SolicitacaoSalva string `json:"solicitacao_salva"`
 		Ref        string  `json:"ref"`
 		Addr       string  `json:"addr"`
 		Host       string  `json:"host"`
@@ -240,6 +241,8 @@ func (s *Session) Dispatch(rawJSON string) ActionResult {
 		return s.BoardExportReport()
 	case "voter_solicitar_acesso":
 		return s.VoterSolicitarAcesso(uint32(req.ElectorID))
+	case "voter_restaurar_solicitacao":
+		return s.VoterRestaurarSolicitacao(req.SolicitacaoSalva)
 	case "voter_consultar_solicitacao":
 		return s.VoterConsultarSolicitacao()
 	case "board_aprovar_solicitacao":
