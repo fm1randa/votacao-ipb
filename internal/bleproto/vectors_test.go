@@ -1,0 +1,364 @@
+package bleproto
+
+import (
+	"bytes"
+	"encoding/hex"
+	"encoding/json"
+	"flag"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+var updateVectors = flag.Bool("update-vectors", false, "regera testdata/vectors_v1.json")
+
+// VectorSuiteV1 é o contrato determinístico compartilhado entre Go, Kotlin
+// (Android) e Swift (iOS) para validar paridade bit-a-bit do protocolo BLE v1.
+type VectorSuiteV1 struct {
+	ProtocolVersion uint8 `json:"protocol_version"`
+	UUIDs           struct {
+		Service string `json:"service"`
+		CharTX  string `json:"char_tx"`
+		CharRX  string `json:"char_rx"`
+	} `json:"uuids"`
+	Board struct {
+		SignSeedHex   string `json:"sign_seed_hex"`
+		SignPubHex    string `json:"sign_pub_hex"`
+		EncSeedHex    string `json:"enc_seed_hex"`
+		EncPubHex     string `json:"enc_pub_hex"`
+		ElectionIDHex string `json:"election_id_hex"`
+		SAS           string `json:"sas"`
+		LocalName     string `json:"local_name"`
+		PairingURI    string `json:"pairing_uri"`
+	} `json:"board"`
+	AnuncioMesa struct {
+		PacketHex string `json:"packet_hex"`
+	} `json:"anuncio_mesa"`
+	Cedula struct {
+		BallotHashHex string   `json:"ballot_hash_hex"`
+		PacketHex     string   `json:"packet_hex"`
+		FramesMTU23   []string `json:"frames_mtu23_hex"`
+		FramesMTU185  []string `json:"frames_mtu185_hex"`
+	} `json:"cedula"`
+	VotoEnvelope struct {
+		RoundID         uint32 `json:"round_id"`
+		Token           string `json:"token"`
+		Kind            uint8  `json:"kind"`
+		VoteeID         uint32 `json:"votee_id"`
+		ReceiptNonceHex string `json:"receipt_nonce_hex"`
+		ReceiptIDHex    string `json:"receipt_id_hex"`
+		EphSeedHex      string `json:"ephemeral_seed_hex"`
+		PacketHex       string `json:"packet_hex"`
+		QRString        string `json:"qr_string"`
+	} `json:"voto_envelope"`
+	ValidarToken struct {
+		Token           string `json:"token"`
+		ReceiptNonceHex string `json:"receipt_nonce_hex"`
+		ReceiptIDHex    string `json:"receipt_id_hex"`
+		EphSeedHex      string `json:"ephemeral_seed_hex"`
+		PacketHex       string `json:"packet_hex"`
+	} `json:"validar_token"`
+	Recibos struct {
+		PacketHex string `json:"packet_hex"`
+	} `json:"recibos"`
+	Resultado struct {
+		PacketHex string `json:"packet_hex"`
+	} `json:"resultado"`
+	PedidoSync struct {
+		PacketHex string `json:"packet_hex"`
+	} `json:"pedido_sync"`
+}
+
+func buildCanonicalVectors(t *testing.T) VectorSuiteV1 {
+	t.Helper()
+	var signSeed, encSeed, voteEphSeed, tokEphSeed [32]byte
+	for i := 0; i < 32; i++ {
+		signSeed[i] = byte(0x10 + i)
+		encSeed[i] = byte(0x40 + i)
+		voteEphSeed[i] = byte(0x70 + i)
+		tokEphSeed[i] = byte(0xA0 + i)
+	}
+	keys, err := BoardKeysFromSeeds(signSeed, encSeed)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var v VectorSuiteV1
+	v.ProtocolVersion = ProtocolVersion
+	v.UUIDs.Service = ServiceUUID
+	v.UUIDs.CharTX = CharTXUUID
+	v.UUIDs.CharRX = CharRXUUID
+
+	v.Board.SignSeedHex = hex.EncodeToString(signSeed[:])
+	v.Board.SignPubHex = hex.EncodeToString(keys.SignPub[:])
+	v.Board.EncSeedHex = hex.EncodeToString(encSeed[:])
+	v.Board.EncPubHex = hex.EncodeToString(keys.EncPub[:])
+	v.Board.ElectionIDHex = hex.EncodeToString(keys.ElectionID[:])
+	v.Board.SAS = FormatSAS(keys.SAS)
+	v.Board.LocalName = keys.LocalName()
+	v.Board.PairingURI = keys.PairingURI()
+
+	// CEDULA
+	ced := Cedula{
+		RoundID:       1,
+		CargoNome:     "Presidente",
+		AtribuicaoRef: "Específica UMP, Art. 28",
+		Restrito:      false,
+		Votaveis: []VotavelBLE{
+			{ElectorID: 1, Nome: "Ana Clara", Unidade: "IPB Central"},
+			{ElectorID: 2, Nome: "Bruno Souza", Unidade: "IPB Jardins"},
+		},
+	}
+	ballotHash, err := ced.CanonicalHash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cedPkt, err := ced.MarshalSigned(keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cedRaw, err := cedPkt.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.Cedula.BallotHashHex = hex.EncodeToString(ballotHash[:])
+	v.Cedula.PacketHex = hex.EncodeToString(cedRaw)
+
+	f23, err := SplitFrames(1, cedRaw, MinMTU)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range f23 {
+		v.Cedula.FramesMTU23 = append(v.Cedula.FramesMTU23, hex.EncodeToString(f))
+	}
+	f185, err := SplitFrames(2, cedRaw, DefaultMTU)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range f185 {
+		v.Cedula.FramesMTU185 = append(v.Cedula.FramesMTU185, hex.EncodeToString(f))
+	}
+
+	// ANUNCIO_MESA
+	anPkt, err := (AnuncioMesa{
+		StateVer:          4,
+		ElectionStatus:    StatusEscrutinioAberto,
+		AberturaDeclarada: true,
+		RoundID:           1,
+		EscrutinioNum:     1,
+		VotaramCount:      12,
+		PresentesCount:    30,
+		BallotHash:        ballotHash,
+		ReceiptsVer:       3,
+		ResultVer:         0,
+		EntidadeNome:      "Federação de UMPs do PRNT",
+		CargoNome:         "Presidente",
+	}).MarshalSigned(keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	anRaw, err := anPkt.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.AnuncioMesa.PacketHex = hex.EncodeToString(anRaw)
+
+	// VOTO_ENVELOPE
+	voteNonce := [8]byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08}
+	voteRID := ReceiptID(voteNonce)
+	votePkt, err := SealVoteEnvelopeDeterministic(keys.ElectionID, keys.EncPub, voteEphSeed, VotoPayload{
+		RoundID:      1,
+		Token:        "K7M9",
+		Kind:         VoteCandidato,
+		VoteeID:      2,
+		ReceiptNonce: voteNonce,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	voteRaw, err := votePkt.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	qr, err := EncodeVoteQR(voteRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.VotoEnvelope.RoundID = 1
+	v.VotoEnvelope.Token = "K7M9"
+	v.VotoEnvelope.Kind = VoteCandidato
+	v.VotoEnvelope.VoteeID = 2
+	v.VotoEnvelope.ReceiptNonceHex = hex.EncodeToString(voteNonce[:])
+	v.VotoEnvelope.ReceiptIDHex = hex.EncodeToString(voteRID[:])
+	v.VotoEnvelope.EphSeedHex = hex.EncodeToString(voteEphSeed[:])
+	v.VotoEnvelope.PacketHex = hex.EncodeToString(voteRaw)
+	v.VotoEnvelope.QRString = qr
+
+	// VALIDAR_TOKEN
+	tokNonce := [8]byte{0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18}
+	tokRID := ReceiptID(tokNonce)
+	tokPkt, err := SealValidarTokenDeterministic(keys.ElectionID, keys.EncPub, tokEphSeed, ValidarTokenPayload{
+		Token:        "K7M9",
+		ReceiptNonce: tokNonce,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokRaw, err := tokPkt.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.ValidarToken.Token = "K7M9"
+	v.ValidarToken.ReceiptNonceHex = hex.EncodeToString(tokNonce[:])
+	v.ValidarToken.ReceiptIDHex = hex.EncodeToString(tokRID[:])
+	v.ValidarToken.EphSeedHex = hex.EncodeToString(tokEphSeed[:])
+	v.ValidarToken.PacketHex = hex.EncodeToString(tokRaw)
+
+	// RECIBOS
+	recPkt, err := (Recibos{
+		RoundID:     1,
+		ReceiptsVer: 3,
+		Entries: []ReciboEntry{
+			{ReceiptID: voteRID, Status: ReceiptAceito},
+		},
+	}).MarshalSigned(keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recRaw, err := recPkt.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.Recibos.PacketHex = hex.EncodeToString(recRaw)
+
+	// RESULTADO
+	resPkt, err := (Resultado{
+		RoundID:        1,
+		ResultVer:      1,
+		CargoNome:      "Presidente",
+		EscrutinioNum:  1,
+		Presentes:      30,
+		Depositados:    28,
+		Limiar:         15,
+		Brancos:        1,
+		Nulos:          0,
+		Abstencoes:     2,
+		EleitoID:       2,
+		DesempateIdade: false,
+		Linhas: []ResultadoLinha{
+			{ElectorID: 2, Nome: "Bruno Souza", Unidade: "IPB Jardins", Votos: 18},
+			{ElectorID: 1, Nome: "Ana Clara", Unidade: "IPB Central", Votos: 9},
+		},
+	}).MarshalSigned(keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resRaw, err := resPkt.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.Resultado.PacketHex = hex.EncodeToString(resRaw)
+
+	// PEDIDO_SYNC
+	var prefix [4]byte
+	copy(prefix[:], ballotHash[:4])
+	psRaw, err := (PedidoSync{
+		NodeEphemeralID:  [8]byte{0xAA, 0xBB, 0xCC, 0xDD, 0x01, 0x02, 0x03, 0x04},
+		StateVer:         4,
+		BallotHashPrefix: prefix,
+		ReceiptsVer:      3,
+		ResultVer:        1,
+	}).MarshalPacket(keys.ElectionID).Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.PedidoSync.PacketHex = hex.EncodeToString(psRaw)
+
+	return v
+}
+
+func TestVetoresCruzadosV1(t *testing.T) {
+	want := buildCanonicalVectors(t)
+	path := filepath.Join("testdata", "vectors_v1.json")
+
+	if *updateVectors {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		b, err := json.MarshalIndent(want, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		b = append(b, '\n')
+		if err := os.WriteFile(path, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("atualizou %s (%d bytes)", path, len(b))
+		return
+	}
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("leia %s (rode `go test ./internal/bleproto -update-vectors` se precisar gerar): %v", path, err)
+	}
+	var got VectorSuiteV1
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+
+	// Compara geração determinística bit-a-bit contra o arquivo versionado.
+	wantJSON, _ := json.Marshal(want)
+	gotJSON, _ := json.Marshal(got)
+	if !bytes.Equal(wantJSON, gotJSON) {
+		t.Fatalf("regressão nos vetores cruzados de %s — quebrou compatibilidade binária com Kotlin/Swift!", path)
+	}
+
+	// Re-decodifica e verifica assinaturas/cifras carregadas do JSON.
+	signSeed, _ := hex.DecodeString(got.Board.SignSeedHex)
+	encSeed, _ := hex.DecodeString(got.Board.EncSeedHex)
+	var ss, es [32]byte
+	copy(ss[:], signSeed)
+	copy(es[:], encSeed)
+	keys, err := BoardKeysFromSeeds(ss, es)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Remonta CEDULA pelos frames MTU=23 e valida assinatura + ballot_hash.
+	reasm := NewReassembler()
+	var cedBytes []byte
+	for _, fh := range got.Cedula.FramesMTU23 {
+		fb, _ := hex.DecodeString(fh)
+		out, done, err := reasm.Push(fb)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if done {
+			cedBytes = out
+		}
+	}
+	cedPkt, err := DecodePacket(cedBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, hash, err := UnmarshalCedula(cedPkt.Payload, keys.SignPub); err != nil || hex.EncodeToString(hash[:]) != got.Cedula.BallotHashHex {
+		t.Fatalf("CEDULA remontada inválida: err=%v", err)
+	}
+
+	// Decripta VOTO_ENVELOPE vindo do QR string.
+	qrRaw, err := DecodeVoteQR(got.VotoEnvelope.QRString)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vPkt, err := DecodePacket(qrRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened, err := OpenVoteEnvelope(keys, vPkt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opened.Token != got.VotoEnvelope.Token || opened.VoteeID != got.VotoEnvelope.VoteeID {
+		t.Fatalf("voto do vetor diverge: %+v", opened)
+	}
+}

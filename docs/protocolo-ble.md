@@ -195,8 +195,8 @@ Todos os inteiros são **big-endian**; strings são **UTF-8** prefixadas por
 - `entidade_nome` (`uint8 len + UTF-8`) e `cargo_nome` (`uint8 len + UTF-8`).
 - `sign_pk` (`32B`) + `enc_pk` (`32B`) — presentes para descoberta inicial;
   ignorados/rejeitados se divergirem das chaves já fixadas pelo votante.
-- `sig_ed25519` (`64B`): assinatura sobre todos os campos anteriores com
-  domínio `"votacao-ipb-v1-anuncio"`.
+- `sig_ed25519` (`64B`): assinatura sobre `domain || payload_sem_assinatura`,
+  com domínio `"votacao-ipb-v1-anuncio"`.
 
 #### `0x02` — `CEDULA` (~800–1200 bytes comprimido para 100 delegados)
 - `round_id` (`uint32`)
@@ -204,8 +204,10 @@ Todos os inteiros são **big-endian**; strings são **UTF-8** prefixadas por
 - `atribuicao_ref` (`uint8 len + UTF-8`, ex.: `"Específica UMP, Art. 28"`)
 - `restrito` (`uint8` bool: `1` se Indicação ou 3º escrutínio top-2)
 - `count` (`uint16`) + lista de votáveis: `{elector_id (uint32), nome (uint8 len + UTF-8), unidade (uint8 len + UTF-8)}`
-- `sig_ed25519` (`64B`): assinatura sobre o payload descomprimido com domínio
-  `"votacao-ipb-v1-cedula"`.
+- `sig_ed25519` (`64B`): assinatura sobre `domain || payload_sem_assinatura`
+  (descomprimido) com domínio `"votacao-ipb-v1-cedula"`. O `ballot_hash`
+  anunciado em `ANUNCIO_MESA` é o `SHA-256` do `payload_sem_assinatura`
+  canônico descomprimido.
 
 #### `0x03` — `VOTO_ENVELOPE` (87 bytes totais com cabeçalho!)
 Estrutura externa (visível na malha):
@@ -230,14 +232,18 @@ Plaintext (21 bytes fixos — tamanho constante impede inferência por comprimen
 - `reserved` (`4B` zeros)
 
 > **Compatibilidade com Fallback QR Code:** o mesmo conjunto de 87 bytes
-> (`PacketHeader + VOTO_ENVELOPE`) codificado em base64url (~116 caracteres)
-> cabe num **QR Code pequeno (versão 5–6)**, escaneável em < 1 segundo pelo
-> celular da Mesa. O fluxo de decriptação e gravação na Mesa é **idêntico**.
+> (`PacketHeader + VOTO_ENVELOPE`) prefixado por `"V1:"` + base64url (~119
+> caracteres) cabe num **QR Code pequeno (versão 5–6)**, escaneável em < 1
+> segundo pelo celular da Mesa. O fluxo de decriptação e gravação na Mesa é
+> **idêntico**.
 
-#### `0x07` — `VALIDAR_TOKEN` (79 bytes totais)
-Mesmo esquema E2EE de `VOTO_ENVELOPE` (com `info/AAD = "votacao-ipb-v1-token"`),
-plaintext de 12 bytes: `token (4B) || receipt_nonce (8B)`. Permite ao delegado
-conferir o código recebido no Credenciamento antes mesmo do 1º escrutínio abrir.
+#### `0x07` — `VALIDAR_TOKEN` (74 bytes totais)
+Mesmo esquema E2EE de `VOTO_ENVELOPE` sem `round_id` no corpo externo
+(`salt = election_id || uint32(0)`, `info/AAD = "votacao-ipb-v1-token"`),
+plaintext de 12 bytes: `token (4B) || receipt_nonce (8B)`. Total:
+`14 (header) + 32 (ephemeral_pk) + 12 (ciphertext) + 16 (tag) = 74 bytes`.
+Permite ao delegado conferir o código recebido no Credenciamento antes mesmo do
+1º escrutínio abrir.
 
 #### `0x04` — `RECIBOS` (9 bytes por voto confirmado)
 Difundido pela Mesa em broadcast (elimina roteamento reverso na malha):
@@ -288,13 +294,16 @@ eventuais `VOTO_ENVELOPE` pendentes no buffer de store-and-forward.
      conectados (exceto quem enviou).
 3. **Retransmissão idempotente do voto:**
    - Enquanto não enxergar seu `receipt_id` em um pacote `RECIBOS` assinado pela
-     Mesa, o app do delegado retransmite o **mesmo** `VOTO_ENVELOPE` (ou novo
-     envelope com o **mesmo `receipt_nonce`**) a cada **4–8 segundos** (com
-     backoff leve).
+     Mesa, o app do delegado gera um **novo `VOTO_ENVELOPE`** com nova chave
+     efêmera `X25519` (logo novo `packet_id`, para atravessar o cache de
+     deduplicação dos relays) mantendo o **mesmo `receipt_nonce`**, a cada
+     **4–8 segundos** (com backoff leve).
    - Na Mesa, durante o escrutínio aberto, um mapa **exclusivamente em RAM**
-     `vote_key -> receipt_id` garante idempotência: se o mesmo token reenvia com
-     o **mesmo `receipt_nonce`**, a Mesa devolve `ACEITO` (sem duplicar voto);
-     se chegar o mesmo token com **outro `receipt_nonce`**, devolve `JA_VOTOU`.
+     `HMAC(ram_salt, token) -> receipt_id` (com `ram_salt` efêmera só em
+     memória, nunca gravada no `.db`) garante idempotência: se o mesmo token
+     reenvia com o **mesmo `receipt_nonce`**, a Mesa devolve `ACEITO` (sem
+     duplicar voto); se chegar o mesmo token com **outro `receipt_nonce`**,
+     devolve `JA_VOTOU`.
 4. **Store-and-forward de votos:** cada nó votante guarda em RAM os últimos
    **64 `VOTO_ENVELOPE`** recebidos para o `round_id` atual (apenas enquanto o
    escrutínio está aberto) e entrega a novos vizinhos via `PEDIDO_SYNC`. Ao
