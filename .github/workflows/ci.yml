@@ -64,4 +64,5 @@ jobs:
           xcodebuild build-for-testing \
             -project ios/VotacaoIPB.xcodeproj -scheme VotacaoIPB \
             -destination 'generic/platform=iOS Simulator' \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO
