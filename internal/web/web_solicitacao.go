@@ -10,6 +10,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"votacao-ipb/internal/store"
@@ -33,8 +34,13 @@ func (s *Server) renderSolicitar(w http.ResponseWriter, r *http.Request, status 
 		fail(w, err)
 		return
 	}
+	abertas, _ := s.db().SolicitacoesAbertas(ctx)
+	locals, _ := s.db().Locals(ctx, cong.ID)
 	w.WriteHeader(status)
-	s.render(w, "solicitar.html", map[string]any{"Rol": rol, "Erro": erro})
+	s.render(w, "solicitar.html", map[string]any{
+		"Rol": rol, "Erro": erro, "Abertas": abertas, "Encerrada": cong.Encerrada, "Locals": locals,
+		"Form": r.PostForm,
+	})
 }
 
 func (s *Server) solicitarSubmit(w http.ResponseWriter, r *http.Request) {
@@ -44,9 +50,24 @@ func (s *Server) solicitarSubmit(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
-	electorID, _ := strconv.ParseInt(r.FormValue("elector_id"), 10, 64)
-	resgate, err := s.db().SolicitarAcessoPeloRol(ctx, cong.ID, electorID)
+	var resgate string
+	if r.FormValue("fora_do_rol") == "1" {
+		resgate, err = s.db().SolicitarAcessoForaDoRol(ctx, cong.ID, store.ForaDoRol{
+			Nome: r.FormValue("nome"), LocalNome: r.FormValue("igreja"),
+			Nascimento: r.FormValue("nascimento"), Nato: r.FormValue("nato") == "1",
+		})
+	} else {
+		electorID, _ := strconv.ParseInt(r.FormValue("elector_id"), 10, 64)
+		resgate, err = s.db().SolicitarAcessoPeloRol(ctx, cong.ID, electorID)
+	}
 	switch {
+	case errors.Is(err, store.ErrSolicitacoesFechadas):
+		s.renderSolicitar(w, r, http.StatusConflict,
+			"A Mesa fechou as solicitações de acesso — procure a Mesa.")
+		return
+	case errors.Is(err, store.ErrNomeObrigatorio), errors.Is(err, store.ErrUnidadeObrigatoria):
+		s.renderSolicitar(w, r, http.StatusBadRequest, "Fora do rol: "+err.Error()+".")
+		return
 	case errors.Is(err, store.ErrSolicitacaoDuplicada):
 		s.renderSolicitar(w, r, http.StatusConflict,
 			"Já existe uma solicitação ou credenciamento para este nome — procure a Mesa.")
@@ -108,6 +129,10 @@ func (s *Server) aguardando(w http.ResponseWriter, r *http.Request) {
 			MaxAge: int(12 * time.Hour / time.Second),
 		})
 		s.render(w, "acesso_aprovado.html", map[string]any{"Token": res.Token})
+	case res.Status == store.SolicitacaoRecusada:
+		// Recusada: avisa e libera o celular para uma nova Solicitação.
+		limparCookieSolicitacao(w)
+		s.render(w, "aguardando.html", map[string]any{"Status": res.Status})
 	case res.Status == store.SolicitacaoAprovada:
 		// Já resgatado: a sessão de votante já existe (ou procure a Mesa).
 		limparCookieSolicitacao(w)
@@ -148,12 +173,12 @@ func (s *Server) solicitacoesFragment(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	pend, err := s.db().SolicitacoesPendentes(ctx, cong.ID)
+	data, err := s.filaData(ctx, cong.ID)
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	s.render(w, "solicitacoesFila", map[string]any{"Pendentes": pend})
+	s.render(w, "solicitacoesFila", data)
 }
 
 // solicitacaoAprovar credencia quem pediu. A resposta nunca leva o Token: só a
@@ -168,24 +193,49 @@ func (s *Server) solicitacaoAprovar(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(r.FormValue("id"), 10, 64)
 	var nome string
 	var electorID int64
+	noRol := true
 	if pend, err := s.db().SolicitacoesPendentes(ctx, cong.ID); err == nil {
 		for _, p := range pend {
 			if p.ID == id {
-				nome, electorID = p.Nome, p.ElectorID.Int64
+				nome, electorID, noRol = p.Nome, p.ElectorID.Int64, p.NoRol()
 			}
 		}
 	}
-	if err := s.db().AprovarSolicitacao(ctx, id); err != nil {
-		http.Error(w, err.Error(), http.StatusConflict)
+	if !noRol && r.Form.Has("nome") {
+		// Fora do rol com os dados conferidos/corrigidos pela Mesa.
+		dados := store.ElectorInput{
+			Nome: r.FormValue("nome"), LocalNome: r.FormValue("igreja"),
+			Nascimento: r.FormValue("nascimento"), Nato: r.FormValue("nato") == "1",
+		}
+		err = s.db().AprovarSolicitacaoForaDoRol(ctx, id, dados)
+		nome = dados.Nome
+	} else {
+		err = s.db().AprovarSolicitacao(ctx, id)
+	}
+	if err != nil {
+		status := http.StatusConflict
+		if errors.Is(err, store.ErrNomeObrigatorio) || errors.Is(err, store.ErrUnidadeObrigatoria) {
+			status = http.StatusBadRequest
+		}
+		http.Error(w, err.Error(), status)
 		return
 	}
 	if r.Header.Get("HX-Request") != "true" {
 		http.Redirect(w, r, "/board/credenciamento", http.StatusSeeOther)
 		return
 	}
-	pend, _ := s.db().SolicitacoesPendentes(ctx, cong.ID)
-	q, _ := s.db().Quorum(ctx, cong.ID)
-	el, _ := s.db().GetElector(ctx, electorID)
-	w.Header().Set("HX-Trigger", hxToast("Solicitação aprovada: "+nome, true))
-	s.render(w, "solicitacaoAprovada", map[string]any{"Pendentes": pend, "Quorum": q, "Row": el})
+	data, err := s.filaData(ctx, cong.ID)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	data["Quorum"], _ = s.db().Quorum(ctx, cong.ID)
+	if noRol {
+		data["Row"], _ = s.db().GetElector(ctx, electorID)
+	} else {
+		// Pessoa nova no rol: a lista inteira volta (via OOB).
+		data["Electors"], _ = s.db().Electors(ctx, cong.ID)
+	}
+	w.Header().Set("HX-Trigger", hxToast("Solicitação aprovada: "+strings.TrimSpace(nome), true))
+	s.render(w, "solicitacaoAprovada", data)
 }

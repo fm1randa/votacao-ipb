@@ -173,3 +173,18 @@ CREATE TABLE IF NOT EXISTS solicitacao (
     token_entregue  TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_solicitacao_elector ON solicitacao(elector_id);
+
+-- Alertas da Solicitação de acesso (ADR-0017): cada tentativa barrada por já
+-- existir Solicitação ou credenciamento para o mesmo nome do rol vira um alerta
+-- para a Mesa (alguém pode estar tentando tomar o lugar de outra pessoa).
+-- Sem FK de propósito: é estado da Mesa, fica fora dos retratos do Histórico e
+-- sobrevive a Desfazer/Restaurar; Reiniciar e Resetar o limpam.
+CREATE TABLE IF NOT EXISTS solicitacao_alerta (
+    id           INTEGER PRIMARY KEY,
+    congress_id  INTEGER NOT NULL,
+    elector_id   INTEGER,
+    nome         TEXT    NOT NULL,
+    local_nome   TEXT    NOT NULL DEFAULT '',
+    criado_em    TEXT    NOT NULL DEFAULT (datetime('now')),
+    dispensado   INTEGER NOT NULL DEFAULT 0
+);

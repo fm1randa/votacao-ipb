@@ -103,6 +103,13 @@ func (s *Store) SolicitarAcessoPeloRol(ctx context.Context, congressID, electorI
 		return "", err
 	}
 	if credenciado == 1 || ativas > 0 {
+		// Barrada, mas a tentativa vira alerta para a Mesa (ADR-0017).
+		if err := registrarAlertaDuplicada(ctx, tx, congressID, electorID, e.Nome, e.LocalNome); err != nil {
+			return "", err
+		}
+		if err := tx.Commit(); err != nil {
+			return "", err
+		}
 		return "", ErrSolicitacaoDuplicada
 	}
 	if _, err := tx.ExecContext(ctx, `
@@ -116,7 +123,8 @@ func (s *Store) SolicitarAcessoPeloRol(ctx context.Context, congressID, electorI
 
 // podeSolicitar confere as regras do recebimento que valem para qualquer
 // Solicitação: a Eleição não pode estar encerrada (depois da Declaração de
-// Abertura continua valendo — credenciais atrasadas, GTSI).
+// Abertura continua valendo — credenciais atrasadas, GTSI) e o recebimento
+// precisa estar aberto pela Mesa.
 func podeSolicitar(ctx context.Context, tx *sql.Tx, congressID int64) error {
 	var encerrada int
 	if err := tx.QueryRowContext(ctx,
@@ -125,6 +133,13 @@ func podeSolicitar(ctx context.Context, tx *sql.Tx, congressID int64) error {
 	}
 	if encerrada == 1 {
 		return ErrEleicaoEncerrada
+	}
+	aberto, err := recebimentoAberto(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if !aberto {
+		return ErrSolicitacoesFechadas
 	}
 	return nil
 }
@@ -179,7 +194,12 @@ func (s *Store) AprovarSolicitacao(ctx context.Context, id int64) error {
 		return ErrSolicitacaoNaoPendente
 	}
 	if !electorID.Valid {
-		return errors.New("solicitação fora do rol ainda não suportada")
+		// Fora do rol sem edição: aprova com os dados enviados.
+		dados, err := s.dadosForaDoRol(ctx, id)
+		if err != nil {
+			return err
+		}
+		return s.AprovarSolicitacaoForaDoRol(ctx, id, dados)
 	}
 	desc := s.descCredenciar(ctx, electorID.Int64, " (Solicitação de acesso)")
 
@@ -190,6 +210,15 @@ func (s *Store) AprovarSolicitacao(ctx context.Context, id int64) error {
 	defer tx.Rollback()
 	if err := recordOp(ctx, tx, desc); err != nil {
 		return err
+	}
+	// Defesa: quem já foi credenciado (ex.: pela Mesa) não ganha segundo Token.
+	var credenciado int
+	if err := tx.QueryRowContext(ctx, `SELECT credenciado FROM elector WHERE id = ?`,
+		electorID.Int64).Scan(&credenciado); err != nil {
+		return err
+	}
+	if credenciado == 1 {
+		return ErrSolicitacaoDuplicada
 	}
 	code, err := credenciarTx(ctx, tx, congressID, electorID.Int64)
 	if err != nil {

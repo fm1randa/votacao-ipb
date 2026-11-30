@@ -218,12 +218,19 @@
   <div style="text-align:right; flex:none">
     {{if not .E.Credenciado}}
       <button class="sm" hx-post="/board/credenciar" hx-vals='{"elector_id": {{.E.ID}}}' hx-target="#token-body" hx-swap="innerHTML">{{term "credenciar_btn"}}</button>
-    {{else if .E.Presente}}
+    {{else}}
+      {{- if .E.CredenciadoPorSolicitacaoEm}}
+      {{/* Conflito (ADR-0017): se a pessoa real chegar, a Mesa reemite o Token. */}}
+      <span class="pill warn">credenciado por Solicitação às {{.E.CredenciadoPorSolicitacaoEm}}</span>
+      <button class="ghost sm" hx-post="/board/credenciar" hx-vals='{"elector_id": {{.E.ID}}}' hx-target="#token-body" hx-swap="innerHTML">chegou?</button>
+      {{- end}}
+      {{if .E.Presente}}
       <span class="pill on">presente</span>
       <button class="ghost sm" hx-post="/board/presenca" hx-vals='{"elector_id": {{.E.ID}}, "presente": 0}' hx-target="#cred-{{.E.ID}}" hx-swap="outerHTML">saída</button>
-    {{else}}
+      {{else}}
       <span class="pill off">ausente</span>
       <button class="ghost sm" hx-post="/board/presenca" hx-vals='{"elector_id": {{.E.ID}}, "presente": 1}' hx-target="#cred-{{.E.ID}}" hx-swap="outerHTML">reentrada</button>
+      {{end}}
     {{end}}
   </div>
 </div>

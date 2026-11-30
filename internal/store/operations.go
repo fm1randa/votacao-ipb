@@ -360,6 +360,7 @@ func (s *Store) ReiniciarEleicao(ctx context.Context, congressID int64) error {
 		`DELETE FROM round_candidate`,
 		`DELETE FROM round`,
 		`DELETE FROM solicitacao WHERE congress_id = ?`,
+		`DELETE FROM solicitacao_alerta WHERE congress_id = ?`,
 		`UPDATE elector SET presente = 0, credenciado = 0 WHERE congress_id = ?`,
 		`UPDATE token SET entregue = 0, entregue_em = NULL WHERE congress_id = ?`,
 		`UPDATE position SET status = 'pendente', eleito_elector_id = NULL WHERE congress_id = ?`,
@@ -394,6 +395,10 @@ func (s *Store) ResetEleicao(ctx context.Context) error {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM "+t); err != nil {
 			return err
 		}
+	}
+	// Alertas de Solicitação ficam fora dos retratos, mas pertencem à Eleição.
+	if _, err := tx.ExecContext(ctx, "DELETE FROM solicitacao_alerta"); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
