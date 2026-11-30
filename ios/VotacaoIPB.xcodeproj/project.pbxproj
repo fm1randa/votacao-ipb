@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		03703FD607F66298A7D556D3 /* BleMeshController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89F5D13ED6BEAA3CEDA47295 /* BleMeshController.swift */; };
+		073F789CBD7E44137233D817 /* SolicitacaoAcesso.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9AA803AA863B6D3589C20DE0 /* SolicitacaoAcesso.swift */; };
 		3EB2DE762D1132E594C786D1 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 0D2CF3AFEB86BB08ADF50479 /* Assets.xcassets */; };
 		636E460231B124A429F36A6B /* VotacaoIPBApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF4963BD234D27C360BADB01 /* VotacaoIPBApp.swift */; };
 		717C814D5DAC5D2C7D24FB83 /* MotorBleGo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8396C8B1AE52FBE8E89A5EDE /* MotorBleGo.swift */; };
@@ -15,6 +16,7 @@
 		AABB83F475D861B16CA2E201 /* BleMotorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E624BB17EBC3AC434CF7957 /* BleMotorTests.swift */; };
 		AB238F82580A2C46C1D6C86D /* QRScannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E82DFB2B893AD1172676ECA /* QRScannerView.swift */; };
 		E0D2DE6058758E8534DF8C67 /* BleModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F4635B135ADB15337C34DE5 /* BleModels.swift */; };
+		F5D7774F0DDCE4D1F2E57767 /* SolicitacaoAcessoTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 44FAA8C9C68A5E89B63CE029 /* SolicitacaoAcessoTests.swift */; };
 		FC3CDB983BE5EC5598ACCBC8 /* VotacaoBle.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3744107DC79FA60403D59C4B /* VotacaoBle.xcframework */; };
 /* End PBXBuildFile section */
 
@@ -34,11 +36,13 @@
 		1E624BB17EBC3AC434CF7957 /* BleMotorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BleMotorTests.swift; sourceTree = "<group>"; };
 		305D47F9ACB8DED9E3D7A50A /* VotacaoIPBTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = VotacaoIPBTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		3744107DC79FA60403D59C4B /* VotacaoBle.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = VotacaoBle.xcframework; sourceTree = "<group>"; };
+		44FAA8C9C68A5E89B63CE029 /* SolicitacaoAcessoTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SolicitacaoAcessoTests.swift; sourceTree = "<group>"; };
 		4F4635B135ADB15337C34DE5 /* BleModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BleModels.swift; sourceTree = "<group>"; };
 		7D0B798B8A54AE21B78DD474 /* VotacaoIPB.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = VotacaoIPB.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		8396C8B1AE52FBE8E89A5EDE /* MotorBleGo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MotorBleGo.swift; sourceTree = "<group>"; };
 		89F5D13ED6BEAA3CEDA47295 /* BleMeshController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BleMeshController.swift; sourceTree = "<group>"; };
 		926E37EE559FDE597995A247 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		9AA803AA863B6D3589C20DE0 /* SolicitacaoAcesso.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SolicitacaoAcesso.swift; sourceTree = "<group>"; };
 		B9E7EFEF1472DC9332CD338F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		FF4963BD234D27C360BADB01 /* VotacaoIPBApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VotacaoIPBApp.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -92,6 +96,7 @@
 				B9E7EFEF1472DC9332CD338F /* Info.plist */,
 				8396C8B1AE52FBE8E89A5EDE /* MotorBleGo.swift */,
 				0E82DFB2B893AD1172676ECA /* QRScannerView.swift */,
+				9AA803AA863B6D3589C20DE0 /* SolicitacaoAcesso.swift */,
 				FF4963BD234D27C360BADB01 /* VotacaoIPBApp.swift */,
 			);
 			path = VotacaoIPB;
@@ -101,6 +106,7 @@
 			isa = PBXGroup;
 			children = (
 				1E624BB17EBC3AC434CF7957 /* BleMotorTests.swift */,
+				44FAA8C9C68A5E89B63CE029 /* SolicitacaoAcessoTests.swift */,
 			);
 			path = VotacaoIPBTests;
 			sourceTree = "<group>";
@@ -200,6 +206,7 @@
 				A80387DB8373A89471D00653 /* ContentView.swift in Sources */,
 				717C814D5DAC5D2C7D24FB83 /* MotorBleGo.swift in Sources */,
 				AB238F82580A2C46C1D6C86D /* QRScannerView.swift in Sources */,
+				073F789CBD7E44137233D817 /* SolicitacaoAcesso.swift in Sources */,
 				636E460231B124A429F36A6B /* VotacaoIPBApp.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -209,6 +216,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				AABB83F475D861B16CA2E201 /* BleMotorTests.swift in Sources */,
+				F5D7774F0DDCE4D1F2E57767 /* SolicitacaoAcessoTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

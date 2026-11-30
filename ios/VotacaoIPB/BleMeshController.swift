@@ -28,6 +28,11 @@ final class BleMeshController {
     private(set) var elections: [ElectionListItem] = []
     private(set) var lastIssuedToken: (nome: String, token: String)?
     private(set) var lastReportText: String = ""
+    /// Conflito do Credenciamento com quem já entrou por Solicitação (ADR-0017).
+    private(set) var lastConflito: ConflitoSolicitacaoSnapshot?
+    /// Token que chegou pela Solicitação de acesso aprovada, mostrado uma única vez.
+    private(set) var tokenSolicitacaoRecebido: (nome: String, token: String)?
+    private var tokensSolicitacaoEntregues: Set<String> = []
     var limitToOneDirectPeer: Bool = false {
         didSet { enforcePeerCapIfNeeded() }
     }
@@ -95,6 +100,9 @@ final class BleMeshController {
             }
             if self.autoMode == "board" {
                 self.startBoard()
+                if self.state.role == "board", env["SPIKE_AUTO_LAN"] == "1" {
+                    self.startLAN()
+                }
                 if self.state.role == "board" {
                     let tokens = (self.state.spikeTokens ?? []).map(\.token)
                     self.emitSpikeEvent([
@@ -350,6 +358,10 @@ final class BleMeshController {
         lastError = nil
         let res = motor.dispatch(["cmd": "board_credenciar", "elector_id": id])
         applyAction(res)
+        if !res.ok, let conflito = res.conflito {
+            lastError = nil
+            lastConflito = conflito
+        }
         if res.ok, let tok = res.issuedToken, !tok.isEmpty {
             lastIssuedToken = (nome: nome, token: tok)
         }
@@ -371,6 +383,73 @@ final class BleMeshController {
 
     func clearIssuedToken() {
         lastIssuedToken = nil
+    }
+
+    func clearConflito() {
+        lastConflito = nil
+    }
+
+    // MARK: Solicitação de acesso — Mesa
+
+    func boardAprovarSolicitacao(id: Int64) {
+        lastError = nil
+        applyAction(motor.dispatch(["cmd": "board_aprovar_solicitacao", "solicitacao_id": id]))
+    }
+
+    func boardAprovarSolicitacaoEditada(id: Int64, nome: String, localNome: String, nascimento: String, nato: Bool) {
+        lastError = nil
+        applyAction(motor.dispatch([
+            "cmd": "board_aprovar_solicitacao_editada",
+            "solicitacao_id": id,
+            "nome": nome,
+            "local_nome": localNome,
+            "nascimento": nascimento,
+            "nato": nato,
+        ]))
+    }
+
+    func boardRecusarSolicitacao(id: Int64) {
+        lastError = nil
+        applyAction(motor.dispatch(["cmd": "board_recusar_solicitacao", "solicitacao_id": id]))
+    }
+
+    func boardDefinirRecebimentoSolicitacoes(aberto: Bool) {
+        lastError = nil
+        applyAction(motor.dispatch(["cmd": "board_definir_recebimento_solicitacoes", "aberto": aberto]))
+    }
+
+    func boardDispensarAlertaSolicitacao(id: Int64) {
+        lastError = nil
+        applyAction(motor.dispatch(["cmd": "board_dispensar_alerta_solicitacao", "alerta_id": id]))
+    }
+
+    // MARK: Solicitação de acesso — Delegado (BLE)
+
+    func voterSolicitarAcesso(electorID: UInt32) {
+        lastError = nil
+        applyAction(motor.dispatch(["cmd": "voter_solicitar_acesso", "elector_id": electorID]))
+    }
+
+    func voterSolicitarAcessoForaDoRol(nome: String, localNome: String, nascimento: String, nato: Bool) {
+        lastError = nil
+        applyAction(motor.dispatch([
+            "cmd": "voter_solicitar_acesso_fora_do_rol",
+            "nome": nome,
+            "local_nome": localNome,
+            "nascimento": nascimento,
+            "nato": nato,
+        ]))
+    }
+
+    /// Reenvia o pedido agora (mesmo nonce) — usado ao voltar para o app.
+    func voterConsultarSolicitacao() {
+        guard state.role == "voter", let sol = state.solicitacao,
+              SolicitacaoAcesso.aviso(status: sol.status).aguardando else { return }
+        applyAction(motor.dispatch(["cmd": "voter_consultar_solicitacao"]))
+    }
+
+    func clearTokenSolicitacao() {
+        tokenSolicitacaoRecebido = nil
     }
 
     func boardDeclararAbertura() {
@@ -584,10 +663,18 @@ final class BleMeshController {
                 guard let self, self.state.role != "idle" else { continue }
                 let prevVer = self.state.anuncio?.stateVer
                 let prevPresentes = self.state.board?.quorum.presentes
+                let prevFila = self.state.board?.solicitacoes.map(\.id)
+                let prevAlertas = self.state.board?.alertasSolicitacao.count
+                let prevAberto = self.state.board?.solicitacoesAbertas
+                let prevSol = self.state.solicitacao.map { "\($0.status)|\($0.token ?? "")" }
                 let res = self.motor.tickRetransmit()
                 let changed = (res.send?.isEmpty == false)
                     || res.state.anuncio?.stateVer != prevVer
                     || res.state.board?.quorum.presentes != prevPresentes
+                    || res.state.board?.solicitacoes.map(\.id) != prevFila
+                    || res.state.board?.alertasSolicitacao.count != prevAlertas
+                    || res.state.board?.solicitacoesAbertas != prevAberto
+                    || res.state.solicitacao.map({ "\($0.status)|\($0.token ?? "")" }) != prevSol
                 if changed {
                     self.applyAction(res)
                 }
@@ -621,6 +708,11 @@ final class BleMeshController {
 
     private func applyAction(_ res: ActionResult) {
         self.state = res.state
+        if let sol = res.state.solicitacao, sol.status == "aprovada",
+           let tok = sol.token, !tok.isEmpty, !tokensSolicitacaoEntregues.contains(tok) {
+            tokensSolicitacaoEntregues.insert(tok)
+            tokenSolicitacaoRecebido = (nome: sol.nome, token: tok)
+        }
         if !res.ok, let err = res.error {
             self.lastError = err
             bleLogger.error("Erro motor Go: \(err, privacy: .public)")
