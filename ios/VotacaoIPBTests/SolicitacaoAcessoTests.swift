@@ -140,3 +140,39 @@ struct SolicitacaoHorarioTests {
         #expect(SolicitacaoAcesso.horario("19:00") == "19:00")
     }
 }
+
+@Suite("Solicitação de acesso — sobrevive a reabrir o app")
+struct SolicitacaoGuardadaTests {
+    private func sol(_ status: String, salva: String? = nil) -> SolicitacaoSnapshot {
+        SolicitacaoSnapshot(electorID: 7, nome: "Lucas", foraDoRol: false, status: status, token: nil, attempts: 1, salva: salva)
+    }
+    private let guardada = SolicitacaoGuardada(salva: "ABC", pairingURI: "votacao://x", nome: "Lucas")
+
+    @Test("Pedido em andamento é guardado com a URI de pareamento")
+    func guardaPedidoEmAndamento() {
+        let acao = SolicitacaoAcesso.sincronizarGuardada(
+            solicitacao: sol("pendente", salva: "XYZ"), pairingURI: "votacao://x", guardada: nil, jaTentouRestaurar: false
+        )
+        #expect(acao == .guardar(SolicitacaoGuardada(salva: "XYZ", pairingURI: "votacao://x", nome: "Lucas")))
+    }
+
+    @Test("Depois de parear de novo, sem pedido na sessão, restaura o guardado uma vez")
+    func restauraUmaVez() {
+        #expect(SolicitacaoAcesso.sincronizarGuardada(
+            solicitacao: nil, pairingURI: "votacao://x", guardada: guardada, jaTentouRestaurar: false
+        ) == .restaurar("ABC"))
+        #expect(SolicitacaoAcesso.sincronizarGuardada(
+            solicitacao: nil, pairingURI: "votacao://x", guardada: guardada, jaTentouRestaurar: true
+        ) == .nada)
+    }
+
+    @Test("Pedido decidido (aprovada com Token, recusada…) apaga o guardado")
+    func decididoApaga() {
+        #expect(SolicitacaoAcesso.sincronizarGuardada(
+            solicitacao: sol("recusada"), pairingURI: "votacao://x", guardada: guardada, jaTentouRestaurar: true
+        ) == .limpar)
+        #expect(SolicitacaoAcesso.sincronizarGuardada(
+            solicitacao: sol("aprovada"), pairingURI: "votacao://x", guardada: guardada, jaTentouRestaurar: true
+        ) == .limpar)
+    }
+}

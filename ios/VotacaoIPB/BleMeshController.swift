@@ -33,6 +33,9 @@ final class BleMeshController {
     /// Token que chegou pela Solicitação de acesso aprovada, mostrado uma única vez.
     private(set) var tokenSolicitacaoRecebido: (nome: String, token: String)?
     private var tokensSolicitacaoEntregues: Set<String> = []
+    /// Pedido em andamento guardado no aparelho (sobrevive a fechar o app).
+    private(set) var solicitacaoGuardada: SolicitacaoGuardada? = SolicitacaoGuardada.carregar()
+    private var restauracaoTentada = false
     var limitToOneDirectPeer: Bool = false {
         didSet { enforcePeerCapIfNeeded() }
     }
@@ -452,6 +455,44 @@ final class BleMeshController {
         tokenSolicitacaoRecebido = nil
     }
 
+    /// Retoma o pedido guardado: pareia de novo com a mesma eleição; ao parear,
+    /// `sincronizarSolicitacaoGuardada` reenvia o mesmo pedido.
+    func continuarSolicitacaoGuardada() {
+        guard let g = solicitacaoGuardada else { return }
+        startVoter(pairingURI: g.pairingURI)
+    }
+
+    func descartarSolicitacaoGuardada() {
+        SolicitacaoGuardada.apagar()
+        solicitacaoGuardada = nil
+    }
+
+    private func sincronizarSolicitacaoGuardada() {
+        guard state.role == "voter", state.paired else { return }
+        let acao = SolicitacaoAcesso.sincronizarGuardada(
+            solicitacao: state.solicitacao,
+            pairingURI: state.pairingURI,
+            guardada: solicitacaoGuardada,
+            jaTentouRestaurar: restauracaoTentada
+        )
+        switch acao {
+        case .nada:
+            break
+        case .guardar(let nova):
+            nova.gravar()
+            solicitacaoGuardada = nova
+        case .limpar:
+            descartarSolicitacaoGuardada()
+        case .restaurar(let salva):
+            restauracaoTentada = true
+            let res = motor.dispatch(["cmd": "voter_restaurar_solicitacao", "solicitacao_salva": salva])
+            if !res.ok {
+                descartarSolicitacaoGuardada()
+            }
+            applyAction(res)
+        }
+    }
+
     func boardDeclararAbertura() {
         lastError = nil
         applyAction(motor.dispatch(["cmd": "board_declarar_abertura"]))
@@ -537,6 +578,7 @@ final class BleMeshController {
     }
 
     func stop() {
+        restauracaoTentada = false
         autoCloseTask?.cancel()
         autoCloseTask = nil
         retransmitTask?.cancel()
@@ -713,6 +755,7 @@ final class BleMeshController {
             tokensSolicitacaoEntregues.insert(tok)
             tokenSolicitacaoRecebido = (nome: sol.nome, token: tok)
         }
+        sincronizarSolicitacaoGuardada()
         if !res.ok, let err = res.error {
             self.lastError = err
             bleLogger.error("Erro motor Go: \(err, privacy: .public)")

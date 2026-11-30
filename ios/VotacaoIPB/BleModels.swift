@@ -172,9 +172,11 @@ struct SolicitacaoSnapshot: Codable, Sendable {
     let status: String
     let token: String?
     let attempts: Int
+    /// Pedido em andamento para guardar e restaurar ao reabrir o app (vazio quando decidido).
+    var salva: String? = nil
 
     enum CodingKeys: String, CodingKey {
-        case nome, status, token, attempts
+        case nome, status, token, attempts, salva
         case electorID = "elector_id"
         case foraDoRol = "fora_do_rol"
     }

@@ -80,6 +80,36 @@ enum SolicitacaoAcesso {
         }
     }
 
+    enum AcaoGuardada: Equatable {
+        case nada
+        case guardar(SolicitacaoGuardada)
+        case restaurar(String)
+        case limpar
+    }
+
+    /// Mantém a Solicitação viva entre aberturas do app: o motor entrega o pedido
+    /// em andamento num texto opaco (`solicitacao.salva`) que o app guarda e
+    /// devolve com `voter_restaurar_solicitacao` depois de parear de novo.
+    static func sincronizarGuardada(
+        solicitacao: SolicitacaoSnapshot?,
+        pairingURI: String?,
+        guardada: SolicitacaoGuardada?,
+        jaTentouRestaurar: Bool
+    ) -> AcaoGuardada {
+        guard let sol = solicitacao else {
+            if let guardada, !jaTentouRestaurar { return .restaurar(guardada.salva) }
+            return .nada
+        }
+        if let salva = sol.salva, !salva.isEmpty, let uri = pairingURI, !uri.isEmpty {
+            let nova = SolicitacaoGuardada(salva: salva, pairingURI: uri, nome: sol.nome)
+            return nova == guardada ? .nada : .guardar(nova)
+        }
+        if sol.status != "enviando" && sol.status != "pendente" {
+            return guardada == nil ? .nada : .limpar
+        }
+        return .nada
+    }
+
     /// "AAAA-MM-DD HH:MM:SS" (ou já "HH:MM") → "HH:MM".
     static func horario(_ criadoEm: String) -> String {
         let hora = criadoEm.split(separator: " ").last.map(String.init) ?? criadoEm
@@ -89,5 +119,30 @@ enum SolicitacaoAcesso {
     private static func normalizar(_ s: String) -> String {
         s.trimmingCharacters(in: .whitespacesAndNewlines)
             .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "pt_BR"))
+    }
+}
+
+/// Pedido em andamento guardado no aparelho (UserDefaults) para sobreviver a
+/// fechar e reabrir o app.
+struct SolicitacaoGuardada: Codable, Equatable, Sendable {
+    let salva: String
+    let pairingURI: String
+    let nome: String
+
+    private static let chave = "solicitacao_acesso_guardada"
+
+    static func carregar(_ defaults: UserDefaults = .standard) -> SolicitacaoGuardada? {
+        guard let data = defaults.data(forKey: chave) else { return nil }
+        return try? JSONDecoder().decode(SolicitacaoGuardada.self, from: data)
+    }
+
+    func gravar(_ defaults: UserDefaults = .standard) {
+        if let data = try? JSONEncoder().encode(self) {
+            defaults.set(data, forKey: Self.chave)
+        }
+    }
+
+    static func apagar(_ defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: chave)
     }
 }

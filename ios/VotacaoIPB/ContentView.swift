@@ -71,6 +71,7 @@ struct ContentView: View {
     @State private var foraNascimento = ""
     @State private var foraNato = false
     @State private var tokenParaMostrar: (nome: String, token: String)?
+    @State private var confirmarDescartarSolicitacao = false
     @Environment(\.scenePhase) private var scenePhase
 
     // Solicitação de acesso na Mesa
@@ -247,6 +248,18 @@ struct ContentView: View {
             }
         }
         .confirmationDialog(
+            "Descartar o pedido?",
+            isPresented: $confirmarDescartarSolicitacao,
+            titleVisibility: .visible
+        ) {
+            Button("Descartar", role: .destructive) {
+                controller.descartarSolicitacaoGuardada()
+            }
+            Button("Manter", role: .cancel) {}
+        } message: {
+            Text("Se a Mesa aprovar depois, o Token não chegará a este aparelho e você terá de procurar a Mesa.")
+        }
+        .confirmationDialog(
             "Sair da eleição?",
             isPresented: $confirmarSaida,
             titleVisibility: .visible
@@ -356,6 +369,35 @@ struct ContentView: View {
                 .padding(18)
                 .background(.white, in: RoundedRectangle(cornerRadius: 16))
                 .shadow(color: .black.opacity(0.05), radius: 8, y: 2)
+
+                if let guardada = controller.solicitacaoGuardada {
+                    VStack(spacing: 10) {
+                        Label("Solicitação aguardando a Mesa", systemImage: "hourglass")
+                            .font(.headline)
+                            .foregroundStyle(verdeIPB)
+                        Text("O seu pedido de acesso (\(guardada.nome)) continua valendo. Entre de novo na eleição para continuar aguardando.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                        Button {
+                            mostrarStatusSolicitacao = true
+                            controller.continuarSolicitacaoGuardada()
+                        } label: {
+                            Text("Continuar aguardando")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        Button("Descartar pedido", role: .destructive) {
+                            confirmarDescartarSolicitacao = true
+                        }
+                        .font(.footnote.weight(.medium))
+                    }
+                    .padding(18)
+                    .background(.white, in: RoundedRectangle(cornerRadius: 16))
+                    .shadow(color: .black.opacity(0.05), radius: 8, y: 2)
+                }
 
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Para a Mesa")
