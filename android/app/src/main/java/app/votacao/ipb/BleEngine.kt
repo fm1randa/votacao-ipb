@@ -65,6 +65,52 @@ data class ElectorSnapshot(
     val nascimento: String,
     val credenciado: Boolean,
     val presente: Boolean,
+    val credenciadoPorSolicitacaoEm: String = "",
+)
+
+/** Linha da fila de Solicitações de acesso na Mesa (ADR-0017). */
+data class SolicitacaoFilaSnapshot(
+    val id: Long,
+    val electorId: Long,
+    val nome: String,
+    val localNome: String,
+    val nascimento: String,
+    val nato: Boolean,
+    val noRol: Boolean,
+    val criadoEm: String,
+)
+
+/** Tentativa duplicada de Solicitação para o mesmo nome do rol. */
+data class AlertaSolicitacaoSnapshot(
+    val id: Long,
+    val electorId: Long,
+    val nome: String,
+    val localNome: String,
+    val criadoEm: String,
+)
+
+data class ResumoSolicitacoesSnapshot(val credenciados: Int = 0, val recusadas: Int = 0, val pendentes: Int = 0)
+
+/** A Mesa tentou credenciar quem já entrou por Solicitação: oferecer Reemitir Token. */
+data class ConflitoSolicitacaoSnapshot(
+    val electorId: Long,
+    val nome: String,
+    val localNome: String,
+    val credenciadoPorSolicitacaoEm: String,
+    val mensagem: String,
+)
+
+/** Solicitação de acesso feita por este aparelho (Delegado sem Token). */
+data class SolicitacaoSnapshot(
+    val electorId: Long,
+    val nome: String,
+    val foraDoRol: Boolean,
+    /** enviando | pendente | aprovada | recusada | duplicada | fechada | encerrada | invalida */
+    val status: String,
+    val token: String,
+    val attempts: Int,
+    /** Pedido em andamento para guardar no aparelho e restaurar ao reabrir o app. */
+    val salva: String,
 )
 
 data class PositionSnapshot(
@@ -90,6 +136,10 @@ data class BoardManagementSnapshot(
     val hasOpenRound: Boolean,
     val canUndo: Boolean,
     val lastOpDesc: String,
+    val solicitacoes: List<SolicitacaoFilaSnapshot> = emptyList(),
+    val solicitacoesAbertas: Boolean = true,
+    val alertasSolicitacao: List<AlertaSolicitacaoSnapshot> = emptyList(),
+    val resumoSolicitacoes: ResumoSolicitacoesSnapshot = ResumoSolicitacoesSnapshot(),
 )
 
 data class AtribuicaoSnapshot(val ref: String, val itens: List<String>, val nota: String)
@@ -118,6 +168,8 @@ data class AnuncioSnapshot(
     val electionStatus: Int,
     val statusLabel: String,
     val aberturaDeclarada: Boolean,
+    val solicitacoesAbertas: Boolean,
+    val foraDoRolPedeUnidade: Boolean,
     val roundId: Long,
     val escrutinioNum: Int,
     val votaramCount: Int,
@@ -209,6 +261,8 @@ data class StateSnapshot(
     val resultadosHistorico: List<ResultadoSnapshot> = emptyList(),
     val voteTracker: VoteTrackerSnapshot? = null,
     val tokenValidation: TokenValidationSnapshot? = null,
+    val rol: List<VotavelSnapshot> = emptyList(),
+    val solicitacao: SolicitacaoSnapshot? = null,
     val peers: List<PeerSnapshot> = emptyList(),
     val stats: StatsSnapshot = StatsSnapshot(),
     val logs: List<String> = emptyList(),
@@ -219,6 +273,7 @@ data class ActionResult(
     val error: String = "",
     val qrVote: String = "",
     val issuedToken: String = "",
+    val conflito: ConflitoSolicitacaoSnapshot? = null,
     val reportText: String = "",
     val elections: List<ElectionListItem> = emptyList(),
     val atribuicao: AtribuicaoSnapshot? = null,
@@ -352,6 +407,15 @@ object BleEngine {
             error = obj.optString("error", ""),
             qrVote = obj.optString("qr_vote", ""),
             issuedToken = obj.optString("issued_token", ""),
+            conflito = obj.optJSONObject("conflito")?.let { c ->
+                ConflitoSolicitacaoSnapshot(
+                    electorId = c.optLong("elector_id"),
+                    nome = c.optString("nome"),
+                    localNome = c.optString("local_nome"),
+                    credenciadoPorSolicitacaoEm = c.optString("credenciado_por_solicitacao_em"),
+                    mensagem = c.optString("mensagem"),
+                )
+            },
             reportText = obj.optString("report_text", ""),
             elections = elections,
             atribuicao = atrib,
@@ -418,6 +482,7 @@ object BleEngine {
                         nascimento = o.optString("nascimento"),
                         credenciado = o.optBoolean("credenciado"),
                         presente = o.optBoolean("presente"),
+                        credenciadoPorSolicitacaoEm = o.optString("credenciado_por_solicitacao_em", ""),
                     )
                 )
             }
@@ -442,6 +507,42 @@ object BleEngine {
                 )
             }
         }
+        val solicitacoes = mutableListOf<SolicitacaoFilaSnapshot>()
+        b.optJSONArray("solicitacoes")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                solicitacoes.add(
+                    SolicitacaoFilaSnapshot(
+                        id = o.optLong("id"),
+                        electorId = o.optLong("elector_id"),
+                        nome = o.optString("nome"),
+                        localNome = o.optString("local_nome"),
+                        nascimento = o.optString("nascimento"),
+                        nato = o.optBoolean("nato"),
+                        noRol = o.optBoolean("no_rol"),
+                        criadoEm = o.optString("criado_em"),
+                    )
+                )
+            }
+        }
+        val alertas = mutableListOf<AlertaSolicitacaoSnapshot>()
+        b.optJSONArray("alertas_solicitacao")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                alertas.add(
+                    AlertaSolicitacaoSnapshot(
+                        id = o.optLong("id"),
+                        electorId = o.optLong("elector_id"),
+                        nome = o.optString("nome"),
+                        localNome = o.optString("local_nome"),
+                        criadoEm = o.optString("criado_em"),
+                    )
+                )
+            }
+        }
+        val resumo = b.optJSONObject("resumo_solicitacoes")?.let { r ->
+            ResumoSolicitacoesSnapshot(r.optInt("credenciados"), r.optInt("recusadas"), r.optInt("pendentes"))
+        } ?: ResumoSolicitacoesSnapshot()
         return BoardManagementSnapshot(
             congress = CongressSnapshot(
                 id = c.optLong("id"),
@@ -481,6 +582,10 @@ object BleEngine {
             hasOpenRound = b.optBoolean("has_open_round"),
             canUndo = b.optBoolean("can_undo"),
             lastOpDesc = b.optString("last_op_desc"),
+            solicitacoes = solicitacoes,
+            solicitacoesAbertas = b.optBoolean("solicitacoes_abertas", true),
+            alertasSolicitacao = alertas,
+            resumoSolicitacoes = resumo,
         )
     }
 
@@ -508,6 +613,8 @@ object BleEngine {
                 electionStatus = a.optInt("election_status"),
                 statusLabel = a.optString("status_label"),
                 aberturaDeclarada = a.optBoolean("abertura_declarada"),
+                solicitacoesAbertas = a.optBoolean("solicitacoes_abertas"),
+                foraDoRolPedeUnidade = a.optBoolean("fora_do_rol_pede_unidade"),
                 roundId = a.optLong("round_id"),
                 escrutinioNum = a.optInt("escrutinio_num"),
                 votaramCount = a.optInt("votaram_count"),
@@ -562,6 +669,25 @@ object BleEngine {
                 resolved = tv.optBoolean("resolved"),
                 valid = tv.optBoolean("valid"),
                 message = tv.optString("message"),
+            )
+        }
+
+        val rol = mutableListOf<VotavelSnapshot>()
+        obj.optJSONArray("rol")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val v = arr.getJSONObject(i)
+                rol.add(VotavelSnapshot(v.optLong("elector_id"), v.optString("nome"), v.optString("unidade")))
+            }
+        }
+        val solicitacao = obj.optJSONObject("solicitacao")?.let { sl ->
+            SolicitacaoSnapshot(
+                electorId = sl.optLong("elector_id"),
+                nome = sl.optString("nome"),
+                foraDoRol = sl.optBoolean("fora_do_rol"),
+                status = sl.optString("status"),
+                token = sl.optString("token", ""),
+                attempts = sl.optInt("attempts"),
+                salva = sl.optString("salva", ""),
             )
         }
 
@@ -626,6 +752,8 @@ object BleEngine {
             resultadosHistorico = hist,
             voteTracker = tracker,
             tokenValidation = tokVal,
+            rol = rol,
+            solicitacao = solicitacao,
             peers = peers,
             stats = stats,
             logs = logs,

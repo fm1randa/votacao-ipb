@@ -81,6 +81,18 @@ class MainActivity : AppCompatActivity() {
     private var isTypingInput = false
     private var pendingDeferredRender = false
 
+    // Solicitação de acesso (ADR-0017): Delegado sem Token
+    private var showingSolicitar = false
+    private var solForaDoRol = false
+    private var solDismissed = false
+    private var solRestoreTried = false
+    private var solTokenShown = ""
+    private var solRolQuery = ""
+    private var solNomeDraft = ""
+    private var solLocalDraft = ""
+    private var solNascDraft = ""
+    private var solNatoDraft = false
+
     private val qrLauncher = registerForActivityResult(ScanContract()) { result ->
         val code = result.contents?.trim()
         if (code.isNullOrEmpty()) return@registerForActivityResult
@@ -216,6 +228,9 @@ class MainActivity : AppCompatActivity() {
         tokenDraft = ""
         searchQuery = ""
         rolSearchQuery = ""
+        resetSolicitarUi()
+        solRestoreTried = false
+        solTokenShown = ""
         selectedKind = 0
         selectedVoteeId = 0L
         selectedLabel = ""
@@ -247,6 +262,8 @@ class MainActivity : AppCompatActivity() {
         } else {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
+
+        if (st.role == "voter") syncSolicitacao(st)
 
         rootContainer.removeAllViews()
         when {
@@ -317,6 +334,23 @@ class MainActivity : AppCompatActivity() {
             val aviso = makeNoticeCard("Ative a Localização do celular para encontrar a eleição por Bluetooth.")
             aviso.addView(makeSecondaryButton("Ativar Localização") {
                 startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+            })
+            col.addView(aviso)
+        }
+
+        val salva = savedSolicitacao()
+        if (salva != null) {
+            val aviso = makeNoticeCard("Sua Solicitação de acesso (${salva.nome}) está aguardando a Mesa.")
+            aviso.addView(makePrimaryButton("Continuar aguardando") {
+                ensurePermissionsThen { ble.startVoter(salva.pairingUri) }
+            })
+            aviso.addView(makeSecondaryButton("Descartar pedido") {
+                AlertDialog.Builder(this)
+                    .setTitle("Descartar o pedido?")
+                    .setMessage("Se a Mesa aprovar depois, o código não chegará a este aparelho e você terá de procurar a Mesa.")
+                    .setPositiveButton("Descartar") { _, _ -> clearSavedSolicitacao(); render() }
+                    .setNegativeButton("Manter", null)
+                    .show()
             })
             col.addView(aviso)
         }
@@ -666,6 +700,8 @@ class MainActivity : AppCompatActivity() {
         }
         col.addView(qCard)
 
+        col.addView(buildSolicitacoesFilaCard(board))
+
         val actRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         actRow.addView(makePrimaryButton("+ ${termos.votante}") {
             showAddElectorDialog(termos)
@@ -716,6 +752,7 @@ class MainActivity : AppCompatActivity() {
                 val sub = listOfNotNull(
                     e.localNome.takeIf { it.isNotEmpty() },
                     if (e.nato) "Nato" else null,
+                    e.credenciadoPorSolicitacaoEm.takeIf { it.isNotEmpty() }?.let { "por Solicitação às $it" },
                 ).joinToString(" · ")
                 if (sub.isNotEmpty()) {
                     info.addView(TextView(this).apply {
@@ -735,11 +772,35 @@ class MainActivity : AppCompatActivity() {
                         setPadding(dp(12), dp(6), dp(12), dp(6))
                         setOnClickListener {
                             isTypingInput = false
-                            val tok = ble.boardCredenciar(e.id)
-                            if (tok.isNotEmpty()) showIssuedTokenDialog(e.nome, tok)
+                            val res = ble.boardCredenciar(e.id)
+                            val conf = res.conflito
+                            if (conf != null) {
+                                showConflitoDialog(conf)
+                            } else if (res.ok && res.issuedToken.isNotEmpty()) {
+                                showIssuedTokenDialog(e.nome, res.issuedToken)
+                            }
                         }
                     })
                 } else {
+                    if (e.credenciadoPorSolicitacaoEm.isNotEmpty()) {
+                        // Conflito (ADR-0017): se a pessoa real chegar, a Mesa reemite o Token.
+                        row.addView(Button(this).apply {
+                            text = "Chegou?"
+                            isAllCaps = false
+                            setTextColor(Color.parseColor("#92400E"))
+                            background = roundedBox(Color.parseColor("#FEF3C7"), Color.TRANSPARENT, radiusDp = 8)
+                            setPadding(dp(10), dp(6), dp(10), dp(6))
+                            layoutParams = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.WRAP_CONTENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT,
+                            ).apply { setMargins(0, 0, dp(6), 0) }
+                            setOnClickListener {
+                                isTypingInput = false
+                                val res = ble.boardCredenciar(e.id)
+                                res.conflito?.let { showConflitoDialog(it) }
+                            }
+                        })
+                    }
                     row.addView(Button(this).apply {
                         text = if (e.presente) "Presente ✓" else "Ausente"
                         isAllCaps = false
@@ -1165,6 +1226,10 @@ class MainActivity : AppCompatActivity() {
             card.addView(row)
         }
 
+        val rs = board.resumoSolicitacoes
+        if (rs.credenciados + rs.recusadas + rs.pendentes > 0) {
+            card.addView(makeSubtext("Solicitações de acesso: ${rs.credenciados} credenciados · ${rs.recusadas} recusadas · ${rs.pendentes} pendentes"))
+        }
         card.addView(makePrimaryButton("Compartilhar Ata / Relatório") {
             val txt = ble.boardGenerateReport()
             if (txt.isEmpty()) {
@@ -1211,7 +1276,13 @@ class MainActivity : AppCompatActivity() {
             }
             col.addView(card)
         } else if (savedToken.isEmpty()) {
-            col.addView(buildTokenEntryCard(st))
+            val sol = st.solicitacao
+            when {
+                sol != null && !solDismissed -> col.addView(buildSolicitacaoStatusCard(st, sol))
+                showingSolicitar && solForaDoRol -> col.addView(buildForaDoRolCard(st))
+                showingSolicitar -> col.addView(buildRolSearchCard(st))
+                else -> col.addView(buildTokenEntryCard(st))
+            }
         } else {
             val tv = st.tokenValidation
             if (tv != null && tv.resolved && !tv.valid) {
@@ -1323,6 +1394,13 @@ class MainActivity : AppCompatActivity() {
             alpha = if (isEnabled) 1f else 0.45f
         }
         card.addView(continueBtn)
+
+        card.addView(makeSecondaryButton("Não tenho Token") {
+            isTypingInput = false
+            resetSolicitarUi()
+            showingSolicitar = true
+            render()
+        })
         return card
     }
 
@@ -1708,6 +1786,485 @@ class MainActivity : AppCompatActivity() {
         })
         col.addView(logCard)
         return col
+    }
+
+    // --- Solicitação de acesso: Delegado (ADR-0017) ---
+
+    private data class SolicitacaoGuardada(val salva: String, val pairingUri: String, val nome: String)
+
+    private fun prefs() = getSharedPreferences("solicitacao_acesso", Context.MODE_PRIVATE)
+
+    private fun savedSolicitacao(): SolicitacaoGuardada? {
+        val p = prefs()
+        val salva = p.getString("salva", "") ?: ""
+        val uri = p.getString("pairing_uri", "") ?: ""
+        if (salva.isEmpty() || uri.isEmpty()) return null
+        return SolicitacaoGuardada(salva, uri, p.getString("nome", "") ?: "")
+    }
+
+    private fun clearSavedSolicitacao() {
+        prefs().edit().clear().apply()
+    }
+
+    private fun resetSolicitarUi() {
+        showingSolicitar = false
+        solForaDoRol = false
+        solDismissed = false
+        solRolQuery = ""
+        solNomeDraft = ""
+        solLocalDraft = ""
+        solNascDraft = ""
+        solNatoDraft = false
+    }
+
+    /**
+     * Mantém a Solicitação viva entre aberturas do app: guarda o pedido em
+     * andamento, retoma-o ao parear de novo e, aprovada, entra sozinho e mostra
+     * o Token uma única vez.
+     */
+    private fun syncSolicitacao(st: StateSnapshot) {
+        if (!st.paired) return
+        val sol = st.solicitacao
+        if (sol == null) {
+            val guardada = savedSolicitacao()
+            if (guardada != null && !solRestoreTried && savedToken.isEmpty()) {
+                solRestoreTried = true
+                if (!ble.voterRestaurarSolicitacao(guardada.salva)) clearSavedSolicitacao()
+            }
+            return
+        }
+        if (sol.salva.isNotEmpty() && st.pairingUri.isNotEmpty()) {
+            prefs().edit()
+                .putString("salva", sol.salva)
+                .putString("pairing_uri", st.pairingUri)
+                .putString("nome", sol.nome)
+                .apply()
+        } else if (sol.status != "enviando" && sol.status != "pendente") {
+            clearSavedSolicitacao()
+        }
+        if (sol.status == "aprovada" && sol.token.length == 4 && solTokenShown != sol.token) {
+            solTokenShown = sol.token
+            savedToken = sol.token
+            tokenDraft = ""
+            resetSolicitarUi()
+            showTokenAprovadoDialog(sol.token)
+        }
+    }
+
+    private fun showTokenAprovadoDialog(token: String) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(4))
+        }
+        box.addView(centeredText("Este é o seu código", 16f, Color.BLACK, bold = true))
+        box.addView(makeCodeBadge(token))
+        box.addView(centeredText("Ele aparece só agora. Guarde-o de cabeça: serve para entrar de novo em outro aparelho. Não mostre a ninguém.", 13f, TEXTO_SEC, bold = false))
+        AlertDialog.Builder(this)
+            .setTitle("Acesso aprovado")
+            .setView(box)
+            .setCancelable(false)
+            .setPositiveButton("Entrar") { _, _ -> render() }
+            .show()
+    }
+
+    private fun solicitacoesFechadasCard(st: StateSnapshot): LinearLayout? {
+        val an = st.anuncio ?: return null
+        val msg = when {
+            an.electionStatus == 3 -> "A eleição está encerrada — procure a Mesa."
+            !an.solicitacoesAbertas -> "A Mesa fechou as solicitações de acesso — procure a Mesa."
+            else -> return null
+        }
+        return makeNoticeCard(msg)
+    }
+
+    private fun makeSolInput(hintTxt: String, value: String, type: Int = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS, onChange: (String) -> Unit): EditText =
+        EditText(this).apply {
+            hint = hintTxt
+            setText(value)
+            inputType = type
+            textSize = 15f
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = roundedBox(FUNDO_PAGINA, Color.TRANSPARENT)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { setMargins(0, dp(6), 0, dp(6)) }
+            setOnFocusChangeListener { _, hasFocus ->
+                isTypingInput = hasFocus
+                if (!hasFocus && pendingDeferredRender) render()
+            }
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: Editable?) { onChange(s?.toString() ?: "") }
+            })
+        }
+
+    private fun voltarParaToken() {
+        isTypingInput = false
+        resetSolicitarUi()
+        render()
+    }
+
+    private fun buildRolSearchCard(st: StateSnapshot): LinearLayout {
+        val card = makeCard()
+        card.addView(centeredText("SOLICITAÇÃO DE ACESSO", 11f, TEXTO_SEC, bold = true))
+        card.addView(centeredText("Encontre seu nome", 20f, VERDE_IPB, bold = true))
+        card.addView(centeredText("Escolha seu nome no rol. A Mesa confere e aprova; depois disso você entra sozinho, sem digitar código.", 13f, TEXTO_SEC, bold = false))
+
+        val fechado = solicitacoesFechadasCard(st)
+        if (fechado != null) {
+            card.addView(fechado)
+            card.addView(makeSecondaryButton("Voltar") { voltarParaToken() })
+            return card
+        }
+
+        val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun rebuild() {
+            listBox.removeAllViews()
+            if (st.rol.isEmpty()) {
+                listBox.addView(makeSubtext("Recebendo o rol da Mesa…"))
+                return
+            }
+            val q = normalizar(solRolQuery.trim())
+            val itens = st.rol.filter { q.isEmpty() || normalizar(it.nome).contains(q) || normalizar(it.unidade).contains(q) }
+            if (itens.isEmpty()) {
+                listBox.addView(makeSubtext("Ninguém encontrado. Use \"Não estou na lista\" abaixo."))
+                return
+            }
+            for (v in itens) {
+                listBox.addView(makeOptionRow(v.nome, v.unidade, false) {
+                    isTypingInput = false
+                    val quem = if (v.unidade.isNotEmpty()) "${v.nome} (${v.unidade})" else v.nome
+                    AlertDialog.Builder(this)
+                        .setTitle("Confirmar que você é $quem?")
+                        .setMessage("A Mesa recebe seu pedido e aprova. Pedir no nome de outra pessoa é falta grave e a Mesa é avisada.")
+                        .setPositiveButton("Sou eu") { _, _ ->
+                            solDismissed = false
+                            ble.voterSolicitarAcesso(v.electorId)
+                        }
+                        .setNegativeButton("Cancelar", null)
+                        .show()
+                })
+            }
+        }
+        card.addView(makeSolInput("Buscar seu nome ou igreja…", solRolQuery) {
+            solRolQuery = it
+            rebuild()
+        })
+        card.addView(listBox)
+        rebuild()
+
+        card.addView(makeSecondaryButton("Não estou na lista") {
+            isTypingInput = false
+            solForaDoRol = true
+            render()
+        })
+        card.addView(makeSecondaryButton("Voltar, tenho Token") { voltarParaToken() })
+        return card
+    }
+
+    private fun buildForaDoRolCard(st: StateSnapshot): LinearLayout {
+        val card = makeCard()
+        card.addView(centeredText("SOLICITAÇÃO DE ACESSO", 11f, TEXTO_SEC, bold = true))
+        card.addView(centeredText("Não estou na lista", 20f, VERDE_IPB, bold = true))
+        card.addView(centeredText("Informe seus dados. A Mesa confere, corrige se preciso e aprova.", 13f, TEXTO_SEC, bold = false))
+
+        val fechado = solicitacoesFechadasCard(st)
+        if (fechado != null) {
+            card.addView(fechado)
+            card.addView(makeSecondaryButton("Voltar") { voltarParaToken() })
+            return card
+        }
+
+        val federado = st.anuncio?.foraDoRolPedeUnidade == true
+        lateinit var enviarBtn: Button
+        fun atualizarBotao() {
+            val ok = solNomeDraft.isNotBlank() &&
+                (!federado || ((solNatoDraft || solLocalDraft.isNotBlank()) && solNascDraft.isNotBlank()))
+            enviarBtn.isEnabled = ok
+            enviarBtn.alpha = if (ok) 1f else 0.45f
+        }
+
+        card.addView(makeSolInput("Nome completo", solNomeDraft) { solNomeDraft = it; atualizarBotao() })
+        if (federado) {
+            val localInput = makeSolInput("Sua igreja (Sociedade Local)", solLocalDraft) { solLocalDraft = it; atualizarBotao() }
+            localInput.isEnabled = !solNatoDraft
+            localInput.alpha = if (solNatoDraft) 0.45f else 1f
+            card.addView(localInput)
+            card.addView(makeSolInput("Nascimento (AAAA-MM-DD)", solNascDraft, InputType.TYPE_CLASS_DATETIME or InputType.TYPE_DATETIME_VARIATION_DATE) {
+                solNascDraft = it
+                atualizarBotao()
+            })
+            card.addView(CheckBox(this).apply {
+                text = "Sou da Diretoria ou Secretário de Atividades (Nato)"
+                isChecked = solNatoDraft
+                setOnCheckedChangeListener { _, checked ->
+                    solNatoDraft = checked
+                    if (checked) solLocalDraft = ""
+                    localInput.isEnabled = !checked
+                    localInput.alpha = if (checked) 0.45f else 1f
+                    if (checked) localInput.setText("")
+                    atualizarBotao()
+                }
+            })
+            card.addView(makeSubtext("Nato não precisa informar a igreja."))
+        }
+
+        enviarBtn = makePrimaryButton("Pedir acesso à Mesa") {
+            isTypingInput = false
+            solDismissed = false
+            ble.voterSolicitarAcessoForaDoRol(
+                nome = solNomeDraft.trim(),
+                localNome = if (solNatoDraft) "" else solLocalDraft.trim(),
+                nascimento = solNascDraft.trim(),
+                nato = federado && solNatoDraft,
+            )
+        }
+        card.addView(enviarBtn)
+        atualizarBotao()
+
+        card.addView(makeSecondaryButton("Voltar para o rol") {
+            isTypingInput = false
+            solForaDoRol = false
+            render()
+        })
+        return card
+    }
+
+    private fun buildSolicitacaoStatusCard(st: StateSnapshot, sol: SolicitacaoSnapshot): LinearLayout {
+        val card = makeCard()
+        card.addView(centeredText("SOLICITAÇÃO DE ACESSO", 11f, TEXTO_SEC, bold = true))
+        val aviso = Color.parseColor("#B45309")
+
+        fun pedirDeNovo(foraDoRol: Boolean) {
+            isTypingInput = false
+            val nome = sol.nome
+            resetSolicitarUi()
+            showingSolicitar = true
+            solDismissed = true
+            solForaDoRol = foraDoRol
+            if (foraDoRol) solNomeDraft = nome
+            render()
+        }
+
+        when (sol.status) {
+            "enviando" -> {
+                card.addView(centeredText("Enviando seu pedido…", 20f, VERDE_IPB, bold = true))
+                card.addView(centeredText(sol.nome, 15f, Color.BLACK, bold = true))
+                card.addView(centeredText("Mantenha o Bluetooth ligado: o pedido segue de celular em celular até a Mesa.", 13f, TEXTO_SEC, bold = false))
+            }
+            "pendente" -> {
+                card.addView(centeredText("Aguardando a Mesa", 22f, VERDE_IPB, bold = true))
+                card.addView(centeredText(sol.nome, 15f, Color.BLACK, bold = true))
+                card.addView(centeredText("Seu pedido chegou. Quando a Mesa aprovar, você entra sozinho e o código aparece aqui.", 13f, TEXTO_SEC, bold = false))
+                card.addView(centeredText("Pode fechar o app: ao abrir de novo, você continua na fila.", 12f, TEXTO_SEC, bold = false))
+                card.addView(makeSecondaryButton("Consultar a Mesa agora") { ble.voterConsultarSolicitacao() })
+            }
+            "aprovada" -> {
+                card.addView(centeredText("Acesso aprovado", 20f, VERDE_IPB, bold = true))
+                card.addView(centeredText("Abrindo o seu código…", 13f, TEXTO_SEC, bold = false))
+            }
+            "recusada" -> {
+                card.addView(centeredText("Recusada — procure a Mesa", 20f, aviso, bold = true))
+                card.addView(centeredText("A Mesa recusou sua solicitação de acesso. Procure a Mesa; se foi um engano, você pode pedir de novo.", 13f, TEXTO_SEC, bold = false))
+                card.addView(makePrimaryButton("Pedir de novo") { pedirDeNovo(sol.foraDoRol) })
+            }
+            "duplicada" -> {
+                card.addView(centeredText("Procure a Mesa", 20f, aviso, bold = true))
+                card.addView(centeredText("Já existe uma solicitação ou credenciamento para ${sol.nome}. A Mesa foi avisada.", 13f, TEXTO_SEC, bold = false))
+            }
+            "fechada" -> {
+                card.addView(centeredText("Solicitações fechadas", 20f, aviso, bold = true))
+                card.addView(centeredText("A Mesa fechou as solicitações de acesso — procure a Mesa.", 13f, TEXTO_SEC, bold = false))
+            }
+            "encerrada" -> {
+                card.addView(centeredText("Eleição encerrada", 20f, aviso, bold = true))
+                card.addView(centeredText("A eleição está encerrada — procure a Mesa.", 13f, TEXTO_SEC, bold = false))
+            }
+            else -> { // invalida
+                card.addView(centeredText("Faltam dados", 20f, aviso, bold = true))
+                card.addView(centeredText(
+                    if (st.anuncio?.foraDoRolPedeUnidade == true)
+                        "Informe a sua igreja e o nascimento (ou marque Nato) e peça de novo."
+                    else "Confira o nome e peça de novo.",
+                    13f, TEXTO_SEC, bold = false,
+                ))
+                card.addView(makePrimaryButton("Corrigir e pedir de novo") { pedirDeNovo(true) })
+            }
+        }
+        if (sol.status != "pendente" && sol.status != "enviando" && sol.status != "aprovada") {
+            card.addView(makeSecondaryButton("Tenho Token") {
+                isTypingInput = false
+                resetSolicitarUi()
+                solDismissed = true
+                render()
+            })
+        }
+        return card
+    }
+
+    /** "2026-11-30 18:21:49" → "18:21" (a fila mostra só a hora, como os alertas). */
+    private fun horaCurta(s: String): String =
+        Regex("""\b(\d{2}:\d{2})(:\d{2})?\b""").find(s)?.groupValues?.get(1) ?: s
+
+    private fun normalizar(s: String): String =
+        java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD)
+            .replace(Regex("\\p{Mn}+"), "")
+            .lowercase()
+
+    // --- Solicitação de acesso: Mesa (ADR-0017) ---
+
+    private fun buildSolicitacoesFilaCard(board: BoardManagementSnapshot): LinearLayout {
+        val termos = board.termos
+        val card = makeCard()
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val pend = board.solicitacoes.size
+        top.addView(makeCardTitle(if (pend > 0) "Solicitações de acesso · $pend" else "Solicitações de acesso").apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        top.addView(Switch(this).apply {
+            text = if (board.solicitacoesAbertas) "Abertas " else "Fechadas "
+            textSize = 13f
+            setTextColor(if (board.solicitacoesAbertas) VERDE_IPB else TEXTO_SEC)
+            setTypeface(null, Typeface.BOLD)
+            isChecked = board.solicitacoesAbertas
+            setOnCheckedChangeListener { _, checked ->
+                isTypingInput = false
+                ble.boardDefinirRecebimentoSolicitacoes(checked)
+            }
+        })
+        card.addView(top)
+
+        for (al in board.alertasSolicitacao) {
+            val quem = if (termos.usaUnidades && al.localNome.isNotEmpty()) "${al.nome} (${al.localNome})" else al.nome
+            val n = makeNoticeCard("Tentativa repetida para $quem às ${al.criadoEm} — alguém pode estar usando o nome de outra pessoa.")
+            n.addView(makeSecondaryButton("Ok, ciente") {
+                isTypingInput = false
+                ble.boardDispensarAlertaSolicitacao(al.id)
+            })
+            card.addView(n)
+        }
+
+        if (board.solicitacoes.isEmpty()) {
+            card.addView(makeSubtext(
+                if (board.solicitacoesAbertas) "Nenhuma solicitação pendente. Quem não tem Token pode pedir pelo celular."
+                else "Recebimento fechado: pedidos novos são recusados. Ligue para voltar a receber."
+            ))
+        }
+
+        for (sol in board.solicitacoes) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, dp(10), 0, dp(10))
+            }
+            row.addView(TextView(this).apply {
+                text = sol.nome
+                textSize = 15f
+                setTextColor(Color.BLACK)
+                setTypeface(null, Typeface.BOLD)
+            })
+            val det = listOfNotNull(
+                if (termos.usaUnidades) (if (sol.nato) "Nato" else sol.localNome.ifEmpty { null }) else null,
+                sol.nascimento.ifEmpty { null },
+                horaCurta(sol.criadoEm).ifEmpty { null },
+                if (sol.noRol) "no rol" else "fora do rol — confira antes de aprovar",
+            ).joinToString(" · ")
+            row.addView(TextView(this).apply {
+                text = det
+                textSize = 12f
+                setTextColor(if (sol.noRol) TEXTO_SEC else Color.parseColor("#92400E"))
+            })
+            val btns = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            btns.addView(makePrimaryButton(if (sol.noRol) "Aprovar" else "Conferir e aprovar") {
+                isTypingInput = false
+                if (sol.noRol) ble.boardAprovarSolicitacao(sol.id) else showEditarSolicitacaoDialog(sol, termos)
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    setMargins(0, dp(4), dp(6), 0)
+                }
+            })
+            btns.addView(makeSecondaryButton("Recusar") {
+                isTypingInput = false
+                AlertDialog.Builder(this)
+                    .setTitle("Recusar a solicitação de ${sol.nome}?")
+                    .setMessage("A pessoa é avisada no celular e pode pedir de novo.")
+                    .setPositiveButton("Recusar") { _, _ -> ble.boardRecusarSolicitacao(sol.id) }
+                    .setNegativeButton("Cancelar", null)
+                    .show()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    setMargins(dp(6), dp(4), 0, 0)
+                }
+            })
+            row.addView(btns)
+            card.addView(View(this).apply {
+                setBackgroundColor(BORDA)
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1))
+            })
+            card.addView(row)
+        }
+        return card
+    }
+
+    private fun showEditarSolicitacaoDialog(sol: SolicitacaoFilaSnapshot, termos: TerminologiaSnapshot) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(4))
+        }
+        box.addView(makeSubtext("Pedido fora do rol (${horaCurta(sol.criadoEm)}). Confira e corrija; ao aprovar, a pessoa entra no rol e é credenciada."))
+        val nomeEdit = EditText(this).apply { hint = "Nome completo"; setText(sol.nome) }
+        box.addView(nomeEdit)
+        var localEdit: EditText? = null
+        var natoCheck: CheckBox? = null
+        if (termos.usaUnidades) {
+            localEdit = EditText(this).apply { hint = termos.unidade; setText(sol.localNome) }
+            natoCheck = CheckBox(this).apply { text = "Delegado nato"; isChecked = sol.nato }
+            box.addView(localEdit)
+            box.addView(natoCheck)
+        }
+        val nascEdit = EditText(this).apply { hint = "Nascimento (AAAA-MM-DD)"; setText(sol.nascimento) }
+        box.addView(nascEdit)
+
+        AlertDialog.Builder(this)
+            .setTitle("Conferir ${sol.nome}")
+            .setView(box)
+            .setPositiveButton("Incluir e aprovar") { _, _ ->
+                val nome = nomeEdit.text.toString().trim()
+                if (nome.isEmpty()) {
+                    toast("Informe o nome.")
+                    return@setPositiveButton
+                }
+                val nato = natoCheck?.isChecked == true
+                ble.boardAprovarSolicitacaoEditada(
+                    id = sol.id,
+                    nome = nome,
+                    localNome = if (nato) "" else localEdit?.text?.toString()?.trim() ?: "",
+                    nascimento = nascEdit.text.toString().trim(),
+                    nato = nato,
+                )
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun showConflitoDialog(c: ConflitoSolicitacaoSnapshot) {
+        val quando = c.credenciadoPorSolicitacaoEm.ifEmpty { "—" }
+        AlertDialog.Builder(this)
+            .setTitle("${c.nome} já entrou")
+            .setMessage(
+                "Este nome foi credenciado por Solicitação às $quando.\n\n" +
+                    "Se esta é a pessoa real, reemita o Token. A presença não sobe: se quem pediu no lugar dela votar, a conferência (depositados > presentes) acusa."
+            )
+            .setPositiveButton("Reemitir Token") { _, _ ->
+                val tok = ble.boardReemitirToken()
+                if (tok.isNotEmpty()) showIssuedTokenDialog("Token reemitido — ${c.nome}", tok)
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
     }
 
     // --- Helpers visuais ---
