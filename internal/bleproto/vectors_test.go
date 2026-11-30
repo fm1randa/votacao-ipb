@@ -86,6 +86,15 @@ type VectorSuiteV1 struct {
 	Rol struct {
 		PacketHex string `json:"packet_hex"`
 	} `json:"rol"`
+	SolicitacaoForaDoRol struct {
+		Nome           string `json:"nome"`
+		Unidade        string `json:"unidade"`
+		Nascimento     string `json:"nascimento"`
+		Nato           bool   `json:"nato"`
+		PedidoNonceHex string `json:"pedido_nonce_hex"`
+		EphSeedHex     string `json:"ephemeral_seed_hex"`
+		PacketHex      string `json:"packet_hex"`
+	} `json:"solicitacao_fora_do_rol"`
 }
 
 func buildCanonicalVectors(t *testing.T) VectorSuiteV1 {
@@ -357,6 +366,29 @@ func buildCanonicalVectors(t *testing.T) VectorSuiteV1 {
 	}
 	v.Rol.PacketHex = hex.EncodeToString(rolRaw)
 
+	// SOLICITACAO_ACESSO tipo 2 (fora do rol), mesma reply_pub e semente efêmera.
+	foraNonce := [8]byte{0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38}
+	fora := PedidoForaDoRol{Nome: "Júlia Araújo", Unidade: "UMP Água Viva", Nascimento: "2002-03-04"}
+	foraPkt, err := SealSolicitacaoAcessoDeterministic(keys.ElectionID, keys.EncPub, solEphSeed, SolicitacaoAcessoPayload{
+		ReplyPub:    replyPub,
+		PedidoNonce: foraNonce,
+		ForaDoRol:   &fora,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foraRaw, err := foraPkt.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.SolicitacaoForaDoRol.Nome = fora.Nome
+	v.SolicitacaoForaDoRol.Unidade = fora.Unidade
+	v.SolicitacaoForaDoRol.Nascimento = fora.Nascimento
+	v.SolicitacaoForaDoRol.Nato = fora.Nato
+	v.SolicitacaoForaDoRol.PedidoNonceHex = hex.EncodeToString(foraNonce[:])
+	v.SolicitacaoForaDoRol.EphSeedHex = hex.EncodeToString(solEphSeed[:])
+	v.SolicitacaoForaDoRol.PacketHex = hex.EncodeToString(foraRaw)
+
 	return v
 }
 
@@ -494,6 +526,18 @@ func TestVetoresCruzadosV1(t *testing.T) {
 	if err != nil || ped.ElectorID != got.SolicitacaoAcesso.ElectorID ||
 		hex.EncodeToString(pedID[:]) != got.SolicitacaoAcesso.PedidoIDHex {
 		t.Fatalf("SOLICITACAO_ACESSO do vetor diverge: %+v err=%v", ped, err)
+	}
+	foraRaw, _ := hex.DecodeString(got.SolicitacaoForaDoRol.PacketHex)
+	foraPkt, err := DecodePacket(foraRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fora, err := OpenSolicitacaoAcesso(keys, foraPkt)
+	if err != nil || fora.ForaDoRol == nil || fora.ForaDoRol.Nome != got.SolicitacaoForaDoRol.Nome ||
+		fora.ForaDoRol.Unidade != got.SolicitacaoForaDoRol.Unidade ||
+		fora.ForaDoRol.Nascimento != got.SolicitacaoForaDoRol.Nascimento ||
+		fora.ForaDoRol.Nato != got.SolicitacaoForaDoRol.Nato {
+		t.Fatalf("SOLICITACAO_ACESSO fora do rol do vetor diverge: %+v err=%v", fora, err)
 	}
 	respRaw, _ := hex.DecodeString(got.RespostaSolicitacao.PacketHex)
 	respPkt, err := DecodePacket(respRaw)

@@ -74,6 +74,12 @@ func novaCredencialResgate() (string, error) {
 // SolicitarAcessoPeloRol cria uma Solicitação para um nome do rol e devolve a
 // credencial de resgate (entregue só a quem pediu).
 func (s *Store) SolicitarAcessoPeloRol(ctx context.Context, congressID, electorID int64) (string, error) {
+	return s.solicitarPeloRol(ctx, congressID, electorID, nil)
+}
+
+// solicitarPeloRol cria a Solicitação; `vincular`, se houver, roda na mesma
+// transação com o id criado (o canal BLE grava ali o vínculo do pedido).
+func (s *Store) solicitarPeloRol(ctx context.Context, congressID, electorID int64, vincular func(*sql.Tx, int64) error) (string, error) {
 	resgate, err := novaCredencialResgate()
 	if err != nil {
 		return "", err
@@ -112,11 +118,17 @@ func (s *Store) SolicitarAcessoPeloRol(ctx context.Context, congressID, electorI
 		}
 		return "", ErrSolicitacaoDuplicada
 	}
-	if _, err := tx.ExecContext(ctx, `
+	var solID int64
+	if err := tx.QueryRowContext(ctx, `
 		INSERT INTO solicitacao(congress_id, elector_id, nome, local_id, local_nome, nascimento, nato, resgate_hash)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		congressID, electorID, e.Nome, e.LocalID, e.LocalNome, e.Nascimento, nato, hashResgate(resgate)); err != nil {
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+		congressID, electorID, e.Nome, e.LocalID, e.LocalNome, e.Nascimento, nato, hashResgate(resgate)).Scan(&solID); err != nil {
 		return "", err
+	}
+	if vincular != nil {
+		if err := vincular(tx, solID); err != nil {
+			return "", err
+		}
 	}
 	return resgate, tx.Commit()
 }

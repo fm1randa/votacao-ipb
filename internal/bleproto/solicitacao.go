@@ -19,12 +19,14 @@ import (
 
 // Tipo do pedido dentro do plaintext de SOLICITACAO_ACESSO.
 const (
-	PedidoPeloRol uint8 = 1 // nome escolhido no rol (elector_id)
+	PedidoPeloRol       uint8 = 1 // nome escolhido no rol (elector_id)
+	PedidoTipoForaDoRol uint8 = 2 // nome não encontrado no rol: dados digitados (#30)
 )
 
 const ed25519SigSize = ed25519.SignatureSize
 
-// Tamanhos fixos de SOLICITACAO_ACESSO.
+// Tamanhos fixos de SOLICITACAO_ACESSO pelo rol (tipo 1). O tipo 2 (fora do
+// rol) tem tamanho variável: tipo + reply_pk + nonce + flags + 3 strings u8.
 const (
 	SolicitacaoPlaintextSize = 1 + 4 + 32 + 8 // tipo + elector_id + reply_pk + pedido_nonce
 	SolicitacaoPayloadSize   = 32 + SolicitacaoPlaintextSize + chacha20poly1305.Overhead
@@ -35,10 +37,26 @@ const (
 // qual chave X25519 a Mesa deve selar o Token e o nonce que identifica o pedido
 // (retransmissões levam o mesmo nonce — idempotência na Mesa).
 type SolicitacaoAcessoPayload struct {
-	ElectorID   uint32
+	ElectorID   uint32 // só no pedido pelo rol
 	ReplyPub    [32]byte
 	PedidoNonce [8]byte
+	// ForaDoRol preenchido = pedido tipo 2 (quem não achou o nome no rol).
+	ForaDoRol *PedidoForaDoRol
 }
+
+// PedidoForaDoRol são os dados que quem não está no rol digita no aparelho.
+// As regras do Âmbito (Nato, unidade obrigatória) são aplicadas pela Mesa.
+type PedidoForaDoRol struct {
+	Nome       string
+	Unidade    string // UMP Local (ou a unidade do Âmbito); vazio se Nato/local
+	Nascimento string // AAAA-MM-DD ou vazio
+	Nato       bool
+}
+
+const pedidoFlagNato uint8 = 0x01
+
+// tamanho máximo do plaintext tipo 2: 1+32+8+1 + 3×(1+255).
+const solicitacaoForaDoRolMaxPlain = 42 + 3*256
 
 // PedidoID deriva os 8 bytes públicos que indexam a RESPOSTA_SOLICITACAO.
 func PedidoID(nonce [8]byte) [8]byte {
@@ -66,17 +84,16 @@ func SealSolicitacaoAcessoDeterministic(electionID [4]byte, encPub [32]byte, eph
 }
 
 func sealSolicitacaoWithKey(electionID [4]byte, encPub [32]byte, req SolicitacaoAcessoPayload, ephPriv *ecdh.PrivateKey) (Packet, error) {
-	pt := make([]byte, 0, SolicitacaoPlaintextSize)
-	pt = append(pt, PedidoPeloRol)
-	pt = appendU32(pt, req.ElectorID)
-	pt = append(pt, req.ReplyPub[:]...)
-	pt = append(pt, req.PedidoNonce[:]...)
+	pt, err := req.marshalPlain()
+	if err != nil {
+		return Packet{}, err
+	}
 
 	ephPub, ct, err := sealAEAD(encPub, electionID, 0, DomainSolicitacao, pt, ephPriv)
 	if err != nil {
 		return Packet{}, err
 	}
-	payload := make([]byte, 0, SolicitacaoPayloadSize)
+	payload := make([]byte, 0, 32+len(ct))
 	payload = append(payload, ephPub[:]...)
 	payload = append(payload, ct...)
 	return Packet{
@@ -99,7 +116,8 @@ func OpenSolicitacaoAcesso(keys *BoardKeys, p Packet) (SolicitacaoAcessoPayload,
 	if p.Header.ElectionID != keys.ElectionID {
 		return SolicitacaoAcessoPayload{}, ErrEleicaoDiferente
 	}
-	if len(p.Payload) != SolicitacaoPayloadSize {
+	if len(p.Payload) < SolicitacaoPayloadSize-4 ||
+		len(p.Payload) > 32+solicitacaoForaDoRolMaxPlain+chacha20poly1305.Overhead {
 		return SolicitacaoAcessoPayload{}, ErrPacoteInvalido
 	}
 	var ephPub [32]byte
@@ -108,14 +126,79 @@ func OpenSolicitacaoAcesso(keys *BoardKeys, p Packet) (SolicitacaoAcessoPayload,
 	if err != nil {
 		return SolicitacaoAcessoPayload{}, err
 	}
-	if len(pt) != SolicitacaoPlaintextSize || pt[0] != PedidoPeloRol {
-		return SolicitacaoAcessoPayload{}, ErrPacoteInvalido
+	return unmarshalSolicitacaoPlain(pt)
+}
+
+func (req SolicitacaoAcessoPayload) marshalPlain() ([]byte, error) {
+	if req.ForaDoRol == nil {
+		pt := make([]byte, 0, SolicitacaoPlaintextSize)
+		pt = append(pt, PedidoPeloRol)
+		pt = appendU32(pt, req.ElectorID)
+		pt = append(pt, req.ReplyPub[:]...)
+		return append(pt, req.PedidoNonce[:]...), nil
 	}
+	f := req.ForaDoRol
+	if f.Nome == "" {
+		return nil, ErrPacoteInvalido
+	}
+	var flags uint8
+	if f.Nato {
+		flags |= pedidoFlagNato
+	}
+	pt := make([]byte, 0, 42+len(f.Nome)+len(f.Unidade)+len(f.Nascimento)+3)
+	pt = append(pt, PedidoTipoForaDoRol)
+	pt = append(pt, req.ReplyPub[:]...)
+	pt = append(pt, req.PedidoNonce[:]...)
+	pt = append(pt, flags)
+	var err error
+	for _, s := range []string{f.Nome, f.Unidade, f.Nascimento} {
+		if pt, err = appendStrU8(pt, s); err != nil {
+			return nil, err
+		}
+	}
+	return pt, nil
+}
+
+func unmarshalSolicitacaoPlain(pt []byte) (SolicitacaoAcessoPayload, error) {
 	var out SolicitacaoAcessoPayload
-	out.ElectorID = binary.BigEndian.Uint32(pt[1:5])
-	copy(out.ReplyPub[:], pt[5:37])
-	copy(out.PedidoNonce[:], pt[37:45])
-	return out, nil
+	if len(pt) == 0 {
+		return out, ErrPacoteInvalido
+	}
+	switch pt[0] {
+	case PedidoPeloRol:
+		if len(pt) != SolicitacaoPlaintextSize {
+			return out, ErrPacoteInvalido
+		}
+		out.ElectorID = binary.BigEndian.Uint32(pt[1:5])
+		copy(out.ReplyPub[:], pt[5:37])
+		copy(out.PedidoNonce[:], pt[37:45])
+		return out, nil
+	case PedidoTipoForaDoRol:
+		if len(pt) < 42+3 {
+			return out, ErrPacoteInvalido
+		}
+		copy(out.ReplyPub[:], pt[1:33])
+		copy(out.PedidoNonce[:], pt[33:41])
+		flags := pt[41]
+		rd := binReader{b: pt[42:]}
+		f := &PedidoForaDoRol{Nato: flags&pedidoFlagNato != 0}
+		var err error
+		if f.Nome, err = rd.strU8(); err != nil {
+			return out, err
+		}
+		if f.Unidade, err = rd.strU8(); err != nil {
+			return out, err
+		}
+		if f.Nascimento, err = rd.strU8(); err != nil {
+			return out, err
+		}
+		if rd.rem() != 0 || f.Nome == "" || flags&^pedidoFlagNato != 0 {
+			return out, ErrPacoteInvalido
+		}
+		out.ForaDoRol = f
+		return out, nil
+	}
+	return out, ErrPacoteInvalido
 }
 
 // ---------------------------------------------------------------------------

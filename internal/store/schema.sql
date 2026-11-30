@@ -188,3 +188,20 @@ CREATE TABLE IF NOT EXISTS solicitacao_alerta (
     criado_em    TEXT    NOT NULL DEFAULT (datetime('now')),
     dispensado   INTEGER NOT NULL DEFAULT 0
 );
+
+-- Vínculo do pedido recebido pelo BLE Mesh com a Solicitação (ADR-0017, #30),
+-- para que um reinício do app da Mesa não perca quem espera resposta:
+--  * `pedido_id` = trunc64(SHA-256(dom || pedido_nonce)), público na malha;
+--  * `reply_pub` = chave X25519 de quem pediu (o Token é selado para ela);
+--  * `token_selado` = o Token já resgatado, cifrado para `reply_pub` — a Mesa
+--    não consegue abri-lo; o Token em claro sai de `solicitacao.token_entregue`
+--    no mesmo instante (ADR-0013: nada além do que o resgate do #32 já guarda).
+-- Sem FK de propósito (como solicitacao_alerta): fica fora dos retratos e
+-- sobrevive a Desfazer/Restaurar, que recriam as linhas de `solicitacao` com o
+-- mesmo id. Reiniciar e Resetar o limpam.
+CREATE TABLE IF NOT EXISTS solicitacao_ble (
+    pedido_id       BLOB    PRIMARY KEY,
+    solicitacao_id  INTEGER NOT NULL,
+    reply_pub       BLOB    NOT NULL,
+    token_selado    BLOB
+);

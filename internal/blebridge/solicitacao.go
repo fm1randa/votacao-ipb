@@ -6,9 +6,11 @@ import (
 	"crypto/rand"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"votacao-ipb/internal/bleproto"
+	"votacao-ipb/internal/store"
 )
 
 // Solicitação de acesso pelo BLE Mesh (ADR-0017). O votante escolhe o nome no
@@ -21,8 +23,9 @@ const solicitacaoPendenteInterval = 15 * time.Second
 
 // SolicitacaoSnapshot acompanha a Solicitação feita por este aparelho.
 type SolicitacaoSnapshot struct {
-	ElectorID uint32 `json:"elector_id"`
+	ElectorID uint32 `json:"elector_id"` // 0 no pedido fora do rol
 	Nome      string `json:"nome"`
+	ForaDoRol bool   `json:"fora_do_rol"`
 	Status    string `json:"status"` // enviando | pendente | aprovada | recusada | duplicada | fechada | encerrada | invalida
 	Token     string `json:"token,omitempty"`
 	Attempts  int    `json:"attempts"`
@@ -43,6 +46,7 @@ type SolicitacaoFilaSnapshot struct {
 type pendingSolicitacao struct {
 	electorID  uint32
 	nome       string
+	foraDoRol  *bleproto.PedidoForaDoRol
 	nonce      [8]byte
 	replyPriv  *ecdh.PrivateKey
 	lastSentAt time.Time
@@ -74,6 +78,7 @@ func (p *pendingSolicitacao) snapshot() *SolicitacaoSnapshot {
 	return &SolicitacaoSnapshot{
 		ElectorID: p.electorID,
 		Nome:      p.nome,
+		ForaDoRol: p.foraDoRol != nil,
 		Status:    st,
 		Token:     p.token,
 		Attempts:  p.attempts,
@@ -103,11 +108,46 @@ func (s *Session) VoterSolicitarAcesso(electorID uint32) ActionResult {
 	if nome == "" {
 		return s.errResultLocked("nome não encontrado no rol recebido da Mesa")
 	}
+	return s.novaSolicitacaoLocked(&pendingSolicitacao{electorID: electorID, nome: nome})
+}
+
+// VoterSolicitarAcessoForaDoRol pede acesso para quem não achou o nome no rol
+// (tipo 2). As regras do Âmbito (unidade obrigatória salvo Nato nos federados;
+// só o nome no local — ver anuncio.fora_do_rol_pede_unidade) são conferidas
+// pela Mesa; pedido fora delas volta INVALIDA.
+func (s *Session) VoterSolicitarAcessoForaDoRol(nome, unidade, nascimento string, nato bool) ActionResult {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.role != RoleVoter || s.relay == nil {
+		return s.errResultLocked("conecte-se primeiro a uma eleição")
+	}
+	if an, ok := s.relay.Anuncio(); ok && !an.SolicitacoesAbertas {
+		return s.errResultLocked("a Mesa não está recebendo Solicitações — procure a Mesa")
+	}
+	f := &bleproto.PedidoForaDoRol{
+		Nome:       strings.TrimSpace(nome),
+		Unidade:    strings.TrimSpace(unidade),
+		Nascimento: strings.TrimSpace(nascimento),
+		Nato:       nato,
+	}
+	if f.Nome == "" {
+		return s.errResultLocked("informe o nome")
+	}
+	if nato {
+		f.Unidade = ""
+	}
+	return s.novaSolicitacaoLocked(&pendingSolicitacao{nome: f.Nome, foraDoRol: f})
+}
+
+// novaSolicitacaoLocked gera a chave X25519 de resposta e o nonce de um pedido
+// novo (substitui o anterior — ex.: pedir de novo depois de uma recusa) e o
+// difunde pela malha.
+func (s *Session) novaSolicitacaoLocked(p *pendingSolicitacao) ActionResult {
 	replyPriv, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
 		return s.errResultLocked(err.Error())
 	}
-	p := &pendingSolicitacao{electorID: electorID, nome: nome, replyPriv: replyPriv}
+	p.replyPriv = replyPriv
 	if _, err := io.ReadFull(rand.Reader, p.nonce[:]); err != nil {
 		return s.errResultLocked(err.Error())
 	}
@@ -147,6 +187,7 @@ func (s *Session) enviarSolicitacaoLocked() ([]OutboundPeer, error) {
 		ElectorID:   s.sol.electorID,
 		ReplyPub:    replyPub,
 		PedidoNonce: s.sol.nonce,
+		ForaDoRol:   s.sol.foraDoRol,
 	})
 	if err != nil {
 		return nil, err
@@ -223,6 +264,133 @@ func (s *Session) BoardAprovarSolicitacao(id int64) ActionResult {
 		return s.errResultLocked(err.Error())
 	}
 	return s.syncBoardAndBroadcastLocked("Solicitação de acesso aprovada")
+}
+
+// BoardAprovarSolicitacaoEditada aprova uma Solicitação fora do rol com os
+// dados conferidos (e talvez corrigidos) pela Mesa: inclui no rol — com a
+// unidade existente ou criada — e credencia, numa só Operação desfazível.
+func (s *Session) BoardAprovarSolicitacaoEditada(id int64, nome, localNome, nascimento string, nato bool) ActionResult {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.role != RoleBoard || s.st == nil {
+		return s.errResultLocked("sessão não está no modo Mesa")
+	}
+	err := s.st.AprovarSolicitacaoForaDoRol(context.Background(), id, store.ElectorInput{
+		Nome: nome, LocalNome: localNome, Nascimento: nascimento, Nato: nato,
+	})
+	if err != nil {
+		return s.errResultLocked(err.Error())
+	}
+	return s.syncBoardAndBroadcastLocked("Solicitação de acesso aprovada (dados conferidos pela Mesa)")
+}
+
+// BoardRecusarSolicitacao recusa (não é Operação do Histórico): quem pediu
+// recebe RECUSADA e o nome fica livre para um pedido novo.
+func (s *Session) BoardRecusarSolicitacao(id int64) ActionResult {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.role != RoleBoard || s.st == nil {
+		return s.errResultLocked("sessão não está no modo Mesa")
+	}
+	if err := s.st.RecusarSolicitacao(context.Background(), id); err != nil {
+		return s.errResultLocked(err.Error())
+	}
+	return s.syncBoardAndBroadcastLocked("Solicitação de acesso recusada")
+}
+
+// BoardDefinirRecebimentoSolicitacoes abre ou fecha o recebimento. Fechado,
+// o ANUNCIO_MESA avisa os aparelhos e pedidos novos recebem FECHADA; as
+// pendentes continuam decidíveis.
+func (s *Session) BoardDefinirRecebimentoSolicitacoes(aberto bool) ActionResult {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.role != RoleBoard || s.st == nil {
+		return s.errResultLocked("sessão não está no modo Mesa")
+	}
+	if err := s.st.DefinirSolicitacoesAbertas(context.Background(), aberto); err != nil {
+		return s.errResultLocked(err.Error())
+	}
+	msg := "Recebimento de Solicitações fechado"
+	if aberto {
+		msg = "Recebimento de Solicitações aberto"
+	}
+	return s.syncBoardAndBroadcastLocked(msg)
+}
+
+// BoardDispensarAlertaSolicitacao tira um alerta de tentativa duplicada da tela.
+func (s *Session) BoardDispensarAlertaSolicitacao(alertaID int64) ActionResult {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.role != RoleBoard || s.st == nil {
+		return s.errResultLocked("sessão não está no modo Mesa")
+	}
+	if err := s.st.DispensarAlertaSolicitacao(context.Background(), alertaID); err != nil {
+		return s.errResultLocked(err.Error())
+	}
+	s.broadcastWebIfRunningLocked()
+	return s.okResultLocked(nil)
+}
+
+// ConflitoSolicitacaoSnapshot: a pessoa real chegou à Mesa e o nome já entrou
+// por Solicitação. O remédio é reemitir o Token (a Presença não sobe e a
+// Reconciliação pega o voto do impostor).
+type ConflitoSolicitacaoSnapshot struct {
+	ElectorID                   int64  `json:"elector_id"`
+	Nome                        string `json:"nome"`
+	LocalNome                   string `json:"local_nome"`
+	CredenciadoPorSolicitacaoEm string `json:"credenciado_por_solicitacao_em"`
+	Mensagem                    string `json:"mensagem"`
+}
+
+func (s *Session) conflitoSolicitacaoLocked(electorID int64, cause error) ActionResult {
+	res := s.errResultLocked(cause.Error())
+	c := &ConflitoSolicitacaoSnapshot{ElectorID: electorID, Mensagem: cause.Error()}
+	if el, err := s.st.GetElector(context.Background(), electorID); err == nil {
+		c.Nome, c.LocalNome, c.CredenciadoPorSolicitacaoEm = el.Nome, el.LocalNome, el.CredenciadoPorSolicitacaoEm
+	}
+	res.Conflito = c
+	return res
+}
+
+// AlertaSolicitacaoSnapshot é uma tentativa barrada por já existir Solicitação
+// ou credenciamento para o mesmo nome do rol.
+type AlertaSolicitacaoSnapshot struct {
+	ID        int64  `json:"id"`
+	ElectorID int64  `json:"elector_id"`
+	Nome      string `json:"nome"`
+	LocalNome string `json:"local_nome"`
+	CriadoEm  string `json:"criado_em"` // HH:MM
+}
+
+// ResumoSolicitacoesSnapshot alimenta o relatório/ata.
+type ResumoSolicitacoesSnapshot struct {
+	Credenciados int `json:"credenciados"`
+	Recusadas    int `json:"recusadas"`
+	Pendentes    int `json:"pendentes"`
+}
+
+func (s *Session) solicitacoesAbertasLocked() bool {
+	ab, err := s.st.SolicitacoesAbertas(context.Background())
+	return err == nil && ab
+}
+
+func (s *Session) alertasSolicitacaoLocked(congID int64) []AlertaSolicitacaoSnapshot {
+	als, err := s.st.AlertasSolicitacao(context.Background(), congID)
+	if err != nil {
+		return nil
+	}
+	out := make([]AlertaSolicitacaoSnapshot, 0, len(als))
+	for _, a := range als {
+		out = append(out, AlertaSolicitacaoSnapshot{
+			ID: a.ID, ElectorID: a.ElectorID.Int64, Nome: a.Nome, LocalNome: a.LocalNome, CriadoEm: a.CriadoEm,
+		})
+	}
+	return out
+}
+
+func (s *Session) resumoSolicitacoesLocked(congID int64) ResumoSolicitacoesSnapshot {
+	r, _ := s.st.ResumoSolicitacoes(context.Background(), congID)
+	return ResumoSolicitacoesSnapshot{Credenciados: r.Credenciados, Recusadas: r.Recusadas, Pendentes: r.Pendentes}
 }
 
 func (s *Session) solicitacoesFilaLocked(congID int64) []SolicitacaoFilaSnapshot {

@@ -54,6 +54,9 @@ type ActionResult struct {
 	Error       string              `json:"error,omitempty"`
 	QRVote      string              `json:"qr_vote,omitempty"`       // fallback V1:... ao votar
 	IssuedToken string              `json:"issued_token,omitempty"`  // token entregue no Credenciamento/Reemissão
+	// Conflito: a Mesa tentou credenciar quem já entrou por Solicitação de
+	// acesso (ADR-0017). A UI mostra o alerta e oferece board_reemitir_token.
+	Conflito *ConflitoSolicitacaoSnapshot `json:"conflito,omitempty"`
 	ReportText  string              `json:"report_text,omitempty"`   // ata/relatório pronto para compartilhar
 	Elections   []ElectionListItem  `json:"elections,omitempty"`     // lista de eleições no gerenciador
 	Atribuicao  *AtribuicaoSnapshot `json:"atribuicao,omitempty"`    // texto do GTSI do cargo
@@ -93,6 +96,8 @@ type AnuncioSnapshot struct {
 	StatusLabel       string `json:"status_label"`
 	AberturaDeclarada bool   `json:"abertura_declarada"`
 	SolicitacoesAbertas bool `json:"solicitacoes_abertas"`
+	// Fora do rol pede unidade (ou Nato): Âmbitos federados. No local, só o nome.
+	ForaDoRolPedeUnidade bool `json:"fora_do_rol_pede_unidade"`
 	RoundID           uint32 `json:"round_id"`
 	EscrutinioNum     uint8  `json:"escrutinio_num"`
 	VotaramCount      uint16 `json:"votaram_count"`
@@ -1344,6 +1349,7 @@ func toAnuncioSnapshot(a bleproto.AnuncioMesa) *AnuncioSnapshot {
 		StatusLabel:       electionStatusLabel(a.ElectionStatus),
 		AberturaDeclarada: a.AberturaDeclarada,
 		SolicitacoesAbertas: a.SolicitacoesAbertas,
+		ForaDoRolPedeUnidade: a.ForaDoRolPedeUnidade,
 		RoundID:           a.RoundID,
 		EscrutinioNum:     a.EscrutinioNum,
 		VotaramCount:      a.VotaramCount,

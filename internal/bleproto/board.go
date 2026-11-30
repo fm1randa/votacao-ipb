@@ -75,16 +75,23 @@ type BoardEngine struct {
 	rolHash [32]byte
 	rolRaw  []byte
 
-	// Pedidos recebidos pelo BLE, por pedido_id. Guardam a credencial de
-	// resgate do store (o canal BLE resgata em nome de quem pediu e sela o
-	// Token para a chave de resposta) e a última resposta emitida. Só em RAM.
+	// Pedidos recebidos pelo BLE, por pedido_id: cache da última resposta
+	// emitida. O vínculo pedido ↔ Solicitação (e o Token já selado) vive no
+	// store (solicitacao_ble), então um reinício do app não perde ninguém.
 	pedidos map[[8]byte]*pedidoBLE
 	respSeq uint32
+
+	// Contadores (state_ver, rol_ver, seq) começam numa "época" persistida que
+	// cresce a cada abertura do motor: depois de um reinício do app os relays
+	// seguem aceitando as difusões (só aceitam versão maior).
+	epocaCarregada bool
 }
 
+// bitsPorEpoca: cada abertura do motor tem 2^20 emissões de folga por contador
+// antes de alcançar a época seguinte (uma eleição real usa centenas).
+const bitsPorEpoca = 20
+
 type pedidoBLE struct {
-	resgate     string // vazio quando o store recusou criar (duplicada, encerrada…)
-	replyPub    [32]byte
 	status      uint8
 	tokenSelado []byte
 	raw         []byte
@@ -146,6 +153,15 @@ func (b *BoardEngine) syncFromStoreLocked(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if !b.epocaCarregada {
+		epoca, err := st.ProximaVersaoBLE(ctx, "epoca")
+		if err != nil {
+			return err
+		}
+		base := epoca << bitsPorEpoca
+		b.stateVer, b.rolVer, b.respSeq = max(b.stateVer, base), max(b.rolVer, base), max(b.respSeq, base)
+		b.epocaCarregada = true
+	}
 
 	openRound, openPos, hasOpen, err := st.OpenRound(ctx, cong.ID)
 	if err != nil {
@@ -154,13 +170,14 @@ func (b *BoardEngine) syncFromStoreLocked(ctx context.Context) error {
 
 	b.stateVer++
 	anuncio := AnuncioMesa{
-		StateVer:          b.stateVer,
-		AberturaDeclarada: cong.AberturaDeclarada,
-		PresentesCount:    clampU16(quorum.Presentes),
-		EntidadeNome:      cong.Nome,
-		SolicitacoesAbertas: !cong.Encerrada && abertas,
-		SignPub:             b.keys.SignPub,
-		EncPub:              b.keys.EncPub,
+		StateVer:             b.stateVer,
+		AberturaDeclarada:    cong.AberturaDeclarada,
+		PresentesCount:       clampU16(quorum.Presentes),
+		EntidadeNome:         cong.Nome,
+		SolicitacoesAbertas:  !cong.Encerrada && abertas,
+		ForaDoRolPedeUnidade: cong.Ambito != store.AmbitoLocal,
+		SignPub:              b.keys.SignPub,
+		EncPub:               b.keys.EncPub,
 	}
 
 	if hasOpen && !cong.Encerrada {

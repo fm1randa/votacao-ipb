@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -88,6 +89,8 @@ type ElectorSnapshot struct {
 	Nascimento  string `json:"nascimento"`
 	Credenciado bool   `json:"credenciado"`
 	Presente    bool   `json:"presente"`
+	// HH:MM em que entrou por Solicitação de acesso ("" se não entrou).
+	CredenciadoPorSolicitacaoEm string `json:"credenciado_por_solicitacao_em,omitempty"`
 }
 
 // PositionSnapshot representa um Cargo da Diretoria na Mesa.
@@ -117,6 +120,12 @@ type BoardManagementSnapshot struct {
 	LastOpDesc string               `json:"last_op_desc"`
 	// Fila única de Solicitações de acesso pendentes (BLE + Rede local).
 	Solicitacoes []SolicitacaoFilaSnapshot `json:"solicitacoes"`
+	// Interruptor do recebimento de Solicitações (ligado por padrão).
+	SolicitacoesAbertas bool `json:"solicitacoes_abertas"`
+	// Tentativas duplicadas ainda não dispensadas (mais recentes primeiro).
+	AlertasSolicitacao []AlertaSolicitacaoSnapshot `json:"alertas_solicitacao"`
+	// Resumo para o relatório (credenciados por Solicitação, recusadas, pendentes).
+	ResumoSolicitacoes ResumoSolicitacoesSnapshot `json:"resumo_solicitacoes"`
 }
 
 // AtribuicaoSnapshot devolve o artigo do GTSI para exibição na cédula e na Mesa.
@@ -182,6 +191,8 @@ func (s *Session) Dispatch(rawJSON string) ActionResult {
 		Indicados  []int64 `json:"indicados"`
 		Token      string  `json:"token"`
 		SolicitacaoID int64 `json:"solicitacao_id"`
+		AlertaID      int64 `json:"alerta_id"`
+		Aberto        bool  `json:"aberto"`
 		Ref        string  `json:"ref"`
 		Addr       string  `json:"addr"`
 		Host       string  `json:"host"`
@@ -233,6 +244,16 @@ func (s *Session) Dispatch(rawJSON string) ActionResult {
 		return s.VoterConsultarSolicitacao()
 	case "board_aprovar_solicitacao":
 		return s.BoardAprovarSolicitacao(req.SolicitacaoID)
+	case "voter_solicitar_acesso_fora_do_rol":
+		return s.VoterSolicitarAcessoForaDoRol(req.Nome, req.LocalNome, req.Nascimento, req.Nato)
+	case "board_aprovar_solicitacao_editada":
+		return s.BoardAprovarSolicitacaoEditada(req.SolicitacaoID, req.Nome, req.LocalNome, req.Nascimento, req.Nato)
+	case "board_recusar_solicitacao":
+		return s.BoardRecusarSolicitacao(req.SolicitacaoID)
+	case "board_definir_recebimento_solicitacoes":
+		return s.BoardDefinirRecebimentoSolicitacoes(req.Aberto)
+	case "board_dispensar_alerta_solicitacao":
+		return s.BoardDispensarAlertaSolicitacao(req.AlertaID)
 	case "voter_validate_token":
 		return s.VoterValidateToken(req.Token)
 	case "atribuicao_por_ref":
@@ -539,6 +560,9 @@ func (s *Session) BoardCredenciar(electorID int64) ActionResult {
 		return s.errResultLocked(err.Error())
 	}
 	tok, err := s.st.Credenciar(ctx, s.congID, electorID)
+	if errors.Is(err, store.ErrCredenciadoPorSolicitacao) {
+		return s.conflitoSolicitacaoLocked(electorID, err)
+	}
 	if err != nil {
 		return s.errResultLocked(err.Error())
 	}
@@ -872,6 +896,7 @@ func (s *Session) buildBoardManagementLocked() *BoardManagementSnapshot {
 			Nascimento:  e.Nascimento.String,
 			Credenciado: e.Credenciado,
 			Presente:    e.Presente,
+			CredenciadoPorSolicitacaoEm: e.CredenciadoPorSolicitacaoEm,
 		})
 	}
 	posSnaps := make([]PositionSnapshot, 0, len(positions))
@@ -933,7 +958,10 @@ func (s *Session) buildBoardManagementLocked() *BoardManagementSnapshot {
 		HasOpenRnd: hasOpen,
 		CanUndo:    hasLastOp,
 		LastOpDesc: lastOp.Descricao,
-		Solicitacoes: s.solicitacoesFilaLocked(cong.ID),
+		Solicitacoes:        s.solicitacoesFilaLocked(cong.ID),
+		SolicitacoesAbertas: s.solicitacoesAbertasLocked(),
+		AlertasSolicitacao:  s.alertasSolicitacaoLocked(cong.ID),
+		ResumoSolicitacoes:  s.resumoSolicitacoesLocked(cong.ID),
 	}
 }
 

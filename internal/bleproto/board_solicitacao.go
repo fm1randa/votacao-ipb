@@ -1,10 +1,10 @@
 package bleproto
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
-	"sort"
 
 	"votacao-ipb/internal/store"
 )
@@ -40,11 +40,30 @@ func (b *BoardEngine) ingestSolicitacaoLocked(ctx context.Context, pkt Packet) (
 	if err != nil {
 		return IngestResult{}, err
 	}
-	p := &pedidoBLE{replyPub: req.ReplyPub}
-	resgate, err := st.SolicitarAcessoPeloRol(ctx, cong.ID, int64(req.ElectorID))
+	// Retransmissão depois de um reinício do app: o vínculo está no store.
+	if v, err := st.PedidoBLE(ctx, pid[:]); err == nil {
+		p := &pedidoBLE{status: statusPedidoBLE(v.Status, cong.Encerrada), tokenSelado: v.TokenSelado}
+		b.pedidos[pid] = p
+		if err := b.emitirRespostaLocked(pid, p); err != nil {
+			return IngestResult{}, err
+		}
+		res.Status, res.Resposta = p.status, p.raw
+		return res, nil
+	} else if !errors.Is(err, store.ErrSolicitacaoNaoEncontrada) {
+		return IngestResult{}, err
+	}
+
+	p := &pedidoBLE{}
+	if req.ForaDoRol != nil {
+		f := req.ForaDoRol
+		err = st.SolicitarAcessoForaDoRolBLE(ctx, cong.ID, store.ForaDoRol{
+			Nome: f.Nome, LocalNome: f.Unidade, Nascimento: f.Nascimento, Nato: f.Nato,
+		}, pid[:], req.ReplyPub[:])
+	} else {
+		err = st.SolicitarAcessoPeloRolBLE(ctx, cong.ID, int64(req.ElectorID), pid[:], req.ReplyPub[:])
+	}
 	switch {
 	case err == nil:
-		p.resgate = resgate
 		p.status = SolicitacaoStatusPendente
 		res.NovaSolicitacao = true
 	case errors.Is(err, store.ErrSolicitacaoDuplicada):
@@ -54,6 +73,7 @@ func (b *BoardEngine) ingestSolicitacaoLocked(ctx context.Context, pkt Packet) (
 	case errors.Is(err, store.ErrEleicaoEncerrada):
 		p.status = SolicitacaoStatusEncerrada
 	default:
+		// Fora do rol sem nome/unidade, nome que não está no rol…
 		p.status = SolicitacaoStatusInvalida
 	}
 	b.pedidos[pid] = p
@@ -62,6 +82,24 @@ func (b *BoardEngine) ingestSolicitacaoLocked(ctx context.Context, pkt Packet) (
 	}
 	res.Status, res.Resposta = p.status, p.raw
 	return res, nil
+}
+
+// statusPedidoBLE traduz o status da Solicitação no store para a resposta. Uma
+// pendente com a Eleição encerrada é ENCERRADA (volta a PENDENTE se reabrir);
+// Solicitação sumida (Restaurar) é INVALIDA.
+func statusPedidoBLE(status string, encerrada bool) uint8 {
+	switch status {
+	case store.SolicitacaoPendente:
+		if encerrada {
+			return SolicitacaoStatusEncerrada
+		}
+		return SolicitacaoStatusPendente
+	case store.SolicitacaoAprovada:
+		return SolicitacaoStatusAprovada
+	case store.SolicitacaoRecusada:
+		return SolicitacaoStatusRecusada
+	}
+	return SolicitacaoStatusInvalida
 }
 
 func (b *BoardEngine) emitirRespostaLocked(pid [8]byte, p *pedidoBLE) error {
@@ -80,9 +118,10 @@ func (b *BoardEngine) emitirRespostaLocked(pid [8]byte, p *pedidoBLE) error {
 }
 
 // AtualizarSolicitacoes confere no store o status dos pedidos vindos pelo BLE
-// (aprovados ou desfeitos pela Mesa no app OU pela Rede local) e devolve as
-// RESPOSTA_SOLICITACAO que mudaram, prontas para difusão. Na aprovação resgata
-// o Token (que sai do banco) e o guarda só selado para a chave de quem pediu.
+// (aprovados, recusados, editados ou desfeitos pela Mesa no app OU pela Rede
+// local; Eleição encerrada/reaberta) e devolve as RESPOSTA_SOLICITACAO que
+// mudaram, prontas para difusão. Na aprovação resgata o Token (que sai do
+// banco) e guarda só a versão selada para a chave de quem pediu.
 func (b *BoardEngine) AtualizarSolicitacoes(ctx context.Context) ([][]byte, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -90,55 +129,46 @@ func (b *BoardEngine) AtualizarSolicitacoes(ctx context.Context) ([][]byte, erro
 	if st == nil {
 		return nil, errors.New("nenhuma eleição ativa")
 	}
-	pids := make([][8]byte, 0, len(b.pedidos))
-	for pid, p := range b.pedidos {
-		if p.resgate != "" {
-			pids = append(pids, pid)
-		}
+	cong, err := st.FirstCongress(ctx)
+	if err != nil {
+		return nil, err
 	}
-	sort.Slice(pids, func(i, j int) bool { return string(pids[i][:]) < string(pids[j][:]) })
-
+	vinculos, err := st.PedidosBLE(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var out [][]byte
-	for _, pid := range pids {
-		p := b.pedidos[pid]
-		status, err := st.ConsultarSolicitacao(ctx, p.resgate)
-		novo := SolicitacaoStatusInvalida
-		switch {
-		case errors.Is(err, store.ErrSolicitacaoNaoEncontrada):
-		case err != nil:
-			return out, err
-		case status == store.SolicitacaoPendente:
-			novo = SolicitacaoStatusPendente
-		case status == store.SolicitacaoAprovada:
-			novo = SolicitacaoStatusAprovada
-		case status == store.SolicitacaoRecusada:
-			novo = SolicitacaoStatusRecusada
-		}
-		mudou := novo != p.status
+	for _, v := range vinculos {
+		var pid [8]byte
+		copy(pid[:], v.PedidoID)
+		novo := statusPedidoBLE(v.Status, cong.Encerrada)
+		selado := v.TokenSelado
 		if novo == SolicitacaoStatusAprovada {
-			// Resgata sempre: depois de Desfazer + nova aprovação o Token é outro.
-			r, err := st.ResgatarSolicitacao(ctx, p.resgate)
+			var replyPub [32]byte
+			copy(replyPub[:], v.ReplyPub)
+			entregue, err := st.EntregarTokenBLE(ctx, v.PedidoID, func(token string) ([]byte, error) {
+				resp, err := RespostaAprovada(b.keys.ElectionID, pid, 0, replyPub, token)
+				selado = resp.TokenSelado
+				return resp.TokenSelado, err
+			})
 			if err != nil {
 				return out, err
 			}
-			if r.Token != "" {
-				resp, err := RespostaAprovada(b.keys.ElectionID, pid, 0, p.replyPub, r.Token)
-				if err != nil {
-					return out, err
-				}
-				p.tokenSelado = resp.TokenSelado
-				mudou = true
-			}
-			if p.tokenSelado == nil {
+			if !entregue && selado == nil {
 				continue // aprovada sem Token a entregar (não deveria ocorrer)
 			}
 		} else {
-			p.tokenSelado = nil
+			selado = nil
 		}
-		if !mudou {
+		p, ok := b.pedidos[pid]
+		if ok && p.status == novo && bytes.Equal(p.tokenSelado, selado) {
 			continue
 		}
-		p.status = novo
+		if !ok {
+			p = &pedidoBLE{}
+			b.pedidos[pid] = p
+		}
+		p.status, p.tokenSelado = novo, selado
 		if err := b.emitirRespostaLocked(pid, p); err != nil {
 			return out, err
 		}

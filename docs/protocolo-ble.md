@@ -187,8 +187,10 @@ Todos os inteiros são **big-endian**; strings são **UTF-8** prefixadas por
   `2=escrutinio_encerrado`, `3=eleicao_encerrada`.
 - `estado_flags` (`uint8`, antigo `abertura_declarada`): bit 0 (`0x01`) =
   Abertura declarada; bit 1 (`0x02`) = **recebimento de Solicitações de acesso
-  aberto** (ADR-0017 — o votante sabe antes de tentar). Demais bits zerados.
-  Com o bit 1 desligado o byte é idêntico ao bool anterior.
+  aberto** (ADR-0017 — o votante sabe antes de tentar); bit 2 (`0x04`) = o
+  pedido **fora do rol pede a unidade** (Âmbitos federados: unidade ou Nato;
+  desligado no Âmbito local, onde basta o nome). Demais bits zerados.
+  Com os bits 1 e 2 desligados o byte é idêntico ao bool anterior.
 - `round_id` (`uint32`): `0` se nenhum escrutínio ativo.
 - `escrutinio_num` (`uint8`): `1..3`.
 - `votaram_count` (`uint16`): total depositado no escrutínio aberto (**apenas
@@ -251,25 +253,46 @@ plaintext de 12 bytes: `token (4B) || receipt_nonce (8B)`. Total:
 Permite ao delegado conferir o código recebido no Credenciamento antes mesmo do
 1º escrutínio abrir.
 
-#### `0x08` — `SOLICITACAO_ACESSO` (107 bytes totais)
+#### `0x08` — `SOLICITACAO_ACESSO` (107 bytes totais no tipo 1)
 Pedido de acesso do Delegado sem Token ([ADR-0017](adr/0017-solicitacao-de-acesso-com-aprovacao-remota.md)).
 Mesmo esquema E2EE de `VALIDAR_TOKEN` (`salt = election_id || uint32(0)`,
 `info/AAD = "votacao-ipb-v1-solicitacao"`), corpo externo
-`ephemeral_pk (32B) || ciphertext (45B) || tag (16B)`. Plaintext de 45 bytes:
-- `tipo` (`1B`): `1 = nome do rol` (único valor na v1; outros são rejeitados)
+`ephemeral_pk (32B) || ciphertext || tag (16B)`. O primeiro byte do plaintext
+é o `tipo`; outros valores são rejeitados.
+
+Tipo `1` — nome do rol (plaintext de 45 bytes):
+- `tipo` (`1B`) = `1`
 - `elector_id` (`uint32`): nome escolhido no `ROL`
 - `reply_pk` (`32B`): chave pública `X25519` gerada pelo aparelho que pede,
   para a Mesa selar o Token
 - `pedido_nonce` (`8B` CSPRNG)
 
+Tipo `2` — fora do rol (tamanho variável, 46 a 810 bytes de plaintext):
+- `tipo` (`1B`) = `2`
+- `reply_pk` (`32B`) e `pedido_nonce` (`8B`), como no tipo 1
+- `flags` (`1B`): bit 0 = Nato; demais zerados (pacote com outro bit é rejeitado)
+- `nome`, `unidade`, `nascimento` (cada um `uint8 len + UTF-8`): nome é
+  obrigatório; `unidade` é a UMP Local (ou a unidade do Âmbito), vazia se Nato;
+  `nascimento` é `AAAA-MM-DD` ou vazio.
+
+As regras do Âmbito ficam na Mesa (as mesmas da Rede local): nos federados,
+quem não é Nato precisa da unidade; no local só o nome vale. Fora delas a
+resposta é `INVALIDA`. A Mesa pode corrigir os dados antes de aprovar; a
+aprovação inclui a pessoa no rol (unidade existente ou criada) e a credencia
+numa só Operação.
+
 `pedido_id = trunc64(SHA-256("votacao-ipb-v1-pedido" || pedido_nonce))`.
 Retransmissão: enquanto não houver resposta final, o app gera um envelope novo
 (chave efêmera nova → novo `packet_id`) com o **mesmo** `pedido_nonce` e a mesma
 `reply_pk` — a cada 4 s até a 1ª resposta e a cada 15 s enquanto `PENDENTE`. A
-Mesa guarda em RAM `pedido_id → (credencial de resgate do store, reply_pk,
-última resposta)` e, num `pedido_id` já visto, só reemite a resposta: nunca cria
-outra Solicitação. A Solicitação entra na **mesma fila** do store que as da
-Rede local, com as mesmas regras (uma por nome do rol, eleição encerrada barra).
+Mesa grava no banco da Eleição (tabela `solicitacao_ble`, fora dos retratos do
+Histórico) `pedido_id → (Solicitação, reply_pk, Token selado)` na mesma
+transação que cria a Solicitação e, num `pedido_id` já visto — inclusive depois
+de um reinício do app — só reemite a resposta: nunca cria outra Solicitação.
+Pedidos barrados (duplicada, fechada, encerrada, inválida) não criam vínculo.
+A Solicitação entra na **mesma fila** do store que as da Rede local, com as
+mesmas regras (uma por nome do rol, recebimento fechado e eleição encerrada
+barram).
 
 #### `0x09` — `RESPOSTA_SOLICITACAO` (77 ou 137 bytes de payload)
 - `pedido_id` (`8B`)
@@ -287,10 +310,22 @@ Rede local, com as mesmas regras (uma por nome do rol, eleição encerrada barra
   `pedido_id` dentro do plaintext amarra o Token ao pedido.
 - `sig_ed25519` (`64B`) sobre `"votacao-ipb-v1-resposta" || payload_sem_assinatura`.
 
-Na aprovação a Mesa resgata o Token do store (que o apaga do banco) e guarda
-**só a versão selada** em RAM; a tela da Mesa nunca o mostra. Desfazer a
-aprovação volta a resposta a `PENDENTE` sem Token; uma nova aprovação sela o
-Token novo.
+Na aprovação a Mesa resgata o Token do store e, na mesma transação, o apaga
+de `solicitacao.token_entregue` e guarda **só a versão selada** em
+`solicitacao_ble` — que a Mesa não abre (só `reply_sk`); a tela da Mesa nunca o
+mostra. Assim um reinício do app entre a aprovação e a entrega não perde o
+Token. Desfazer a aprovação volta a resposta a `PENDENTE` e descarta a versão
+selada; uma nova aprovação sela o Token novo.
+
+Status ao longo do tempo: `RECUSADA` quando a Mesa recusa (o aparelho pode
+fazer um pedido novo, com outro `pedido_nonce`); uma pendente vira `ENCERRADA`
+se a Eleição é encerrada e volta a `PENDENTE` se for reaberta. O votante aplica
+qualquer resposta de `seq` maior, mesmo após um status final.
+
+**Versões depois de reinício:** `state_ver`, `rol_ver` e o `seq` das respostas
+partem de `época << 20`, onde `época` é um contador persistido no banco que
+cresce a cada abertura do motor da Mesa. Como os relays só aceitam versão
+maior, isso mantém a malha aceitando a Mesa reaberta.
 
 #### `0x0A` — `ROL` (assinado, raw deflate)
 Nomes do rol que ainda podem ser escolhidos numa Solicitação (não credenciados):
@@ -379,7 +414,7 @@ eventuais `VOTO_ENVELOPE` pendentes no buffer de store-and-forward.
 | Inspeção do `.db` da Mesa após encerramento | `internal/store` continua gravando `vote_key = HMAC(salt, token)` e anulando `vote_key_salt` ao encerrar (ADR-0013). |
 | Memória da Mesa pós-encerramento | Ao encerrar o escrutínio, a Mesa **zera** o mapa em RAM `vote_key -> receipt_id` e a lista de recibos do escrutínio. |
 | Cédula ou placar forjado por terceiro | `ANUNCIO_MESA`, `CEDULA`, `RECIBOS`, `RESULTADO`, `RESPOSTA_SOLICITACAO` e `ROL` exigem assinatura `Ed25519` da chave fixada no pareamento. |
-| Relay lendo o Token entregue por Solicitação | O Token vai selado para a `reply_pk` de quem pediu; o pedido viaja E2EE para a Mesa. A Mesa resgata o Token do banco na aprovação e mantém só a versão selada (ADR-0017). |
+| Relay lendo o Token entregue por Solicitação | O Token vai selado para a `reply_pk` de quem pediu; o pedido viaja E2EE para a Mesa. A Mesa resgata o Token do banco na aprovação e mantém só a versão selada, que ela mesma não abre (ADR-0017). |
 | Vazamento de placar parcial | `ANUNCIO_MESA` carrega apenas `votaram_count` (progresso); `RESULTADO` só é assinado após encerrar (ADR-0001). |
 
 ---

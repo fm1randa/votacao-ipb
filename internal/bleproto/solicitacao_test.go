@@ -157,3 +157,44 @@ func TestAnuncioCarregaRecebimentoAbertoSemMudarAbertura(t *testing.T) {
 		}
 	}
 }
+
+func TestSolicitacaoForaDoRolSoAMesaAbreComOsDados(t *testing.T) {
+	mesa := chavesDeTeste(t)
+	resposta, _ := ecdh.X25519().GenerateKey(rand.Reader)
+	var replyPub [32]byte
+	copy(replyPub[:], resposta.PublicKey().Bytes())
+	pedido := SolicitacaoAcessoPayload{
+		ReplyPub:    replyPub,
+		PedidoNonce: [8]byte{8, 7, 6, 5, 4, 3, 2, 1},
+		ForaDoRol: &PedidoForaDoRol{
+			Nome:       "José da Conceição",
+			Unidade:    "UMP Água Viva",
+			Nascimento: "2001-05-09",
+			Nato:       true,
+		},
+	}
+	pkt, err := SealSolicitacaoAcesso(mesa.ElectionID, mesa.EncPub, pedido)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := pkt.Encode()
+	dec, _ := DecodePacket(raw)
+	got, err := OpenSolicitacaoAcesso(mesa, dec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ForaDoRol == nil || *got.ForaDoRol != *pedido.ForaDoRol ||
+		got.ReplyPub != replyPub || got.PedidoNonce != pedido.PedidoNonce || got.ElectorID != 0 {
+		t.Fatalf("pedido fora do rol aberto diverge: %+v / %+v", got, got.ForaDoRol)
+	}
+	outra := chavesDeTeste(t)
+	outra.ElectionID = mesa.ElectionID
+	if _, err := OpenSolicitacaoAcesso(outra, dec); !errors.Is(err, ErrCriptografia) {
+		t.Fatalf("outra chave não deveria abrir: %v", err)
+	}
+	// Nome vazio não sai do aparelho.
+	pedido.ForaDoRol.Nome = ""
+	if _, err := SealSolicitacaoAcesso(mesa.ElectionID, mesa.EncPub, pedido); err == nil {
+		t.Fatal("pedido fora do rol sem nome deveria ser rejeitado")
+	}
+}

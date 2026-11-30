@@ -17,6 +17,7 @@ import (
 const (
 	anuncioAberturaDeclarada   uint8 = 0x01
 	anuncioSolicitacoesAbertas uint8 = 0x02
+	anuncioForaDoRolUnidade    uint8 = 0x04
 )
 
 // AnuncioMesa carrega o resumo assinado do estado da Eleição difundido pela
@@ -30,17 +31,20 @@ type AnuncioMesa struct {
 	// (ADR-0017). Vai no bit 1 do byte `estado_flags` (antigo
 	// `abertura_declarada`, que segue no bit 0 — layout e vetores intactos).
 	SolicitacoesAbertas bool
-	RoundID             uint32
-	EscrutinioNum       uint8
-	VotaramCount        uint16
-	PresentesCount      uint16
-	BallotHash          [32]byte
-	ReceiptsVer         uint32
-	ResultVer           uint32
-	EntidadeNome        string
-	CargoNome           string
-	SignPub             [32]byte
-	EncPub              [32]byte
+	// ForaDoRolPedeUnidade: nos Âmbitos federados o pedido fora do rol traz a
+	// unidade (ou Nato); no local, só o nome (bit 2 do `estado_flags`, #30).
+	ForaDoRolPedeUnidade bool
+	RoundID              uint32
+	EscrutinioNum        uint8
+	VotaramCount         uint16
+	PresentesCount       uint16
+	BallotHash           [32]byte
+	ReceiptsVer          uint32
+	ResultVer            uint32
+	EntidadeNome         string
+	CargoNome            string
+	SignPub              [32]byte
+	EncPub               [32]byte
 }
 
 func (a AnuncioMesa) marshalUnsigned() ([]byte, error) {
@@ -53,6 +57,9 @@ func (a AnuncioMesa) marshalUnsigned() ([]byte, error) {
 	}
 	if a.SolicitacoesAbertas {
 		estado |= anuncioSolicitacoesAbertas
+	}
+	if a.ForaDoRolPedeUnidade {
+		estado |= anuncioForaDoRolUnidade
 	}
 	buf = append(buf, estado)
 	buf = appendU32(buf, a.RoundID)
@@ -121,6 +128,7 @@ func UnmarshalAnuncioMesa(payload []byte, expectedSignPub *[32]byte) (AnuncioMes
 	}
 	a.AberturaDeclarada = ab&anuncioAberturaDeclarada != 0
 	a.SolicitacoesAbertas = ab&anuncioSolicitacoesAbertas != 0
+	a.ForaDoRolPedeUnidade = ab&anuncioForaDoRolUnidade != 0
 	if a.RoundID, err = r.u32(); err != nil {
 		return AnuncioMesa{}, err
 	}
