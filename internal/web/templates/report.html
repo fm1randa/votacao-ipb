@@ -34,6 +34,8 @@
       <tr><td>{{term "unidades"}} representadas</td><td>{{.Quorum.UnidadesRepr}} de {{.Quorum.UnidadesTotal}}</td></tr>
     {{end}}
     <tr><td>Quórum (Art. 12 §2º / 49)</td><td>{{if .Quorum.Ok}}<span class="ok">atingido</span>{{else}}não atingido{{end}}</td></tr>
+    <tr><td>{{if eq .Quorum.Ambito "local"}}Registrados na chamada{{else}}Credenciados{{end}} por Solicitação de acesso</td><td>{{.Solicitacoes.Credenciados}}</td></tr>
+    <tr><td>Solicitações recusadas</td><td>{{.Solicitacoes.Recusadas}}</td></tr>
     <tr><td>Tokens entregues</td><td>{{.Quorum.TokensEntregues}}{{if gt .Quorum.Reemissoes 0}} (reemissões: {{.Quorum.Reemissoes}}){{end}}</td></tr>
   </table>
 
