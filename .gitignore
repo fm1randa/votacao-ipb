@@ -17,20 +17,15 @@ eleicao-ativa
 .playwright-mcp/
 .DS_Store
 
-# App Android (android/) — artefatos do Gradle e binário Go empacotado
+# App Android (android/) — artefatos do Gradle e lib Go compilada localmente
 android/.gradle/
+android/.kotlin/
 android/build/
 android/app/build/
 android/local.properties
 android/app/src/main/jniLibs/
 *.apk
 
-# App Mobile v2 BLE Mesh (mobile/) — artefatos nativos compilados localmente
-mobile/ios/build/
-mobile/ios/VotacaoBle.xcframework/
-mobile/android/.gradle/
-mobile/android/.kotlin/
-mobile/android/build/
-mobile/android/app/build/
-mobile/android/local.properties
-mobile/android/app/src/main/jniLibs/
+# App iOS (ios/) — artefatos do Xcode e xcframework Go compilado localmente
+ios/build/
+ios/VotacaoBle.xcframework/
