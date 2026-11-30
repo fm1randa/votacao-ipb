@@ -1,0 +1,345 @@
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+)
+
+// Solicitação de acesso (ADR-0017; GLOSSARY.md). O Delegado (ou Sócio Ativo)
+// pede o próprio credenciamento pelo celular; a Mesa aprova uma por vez. As
+// regras vivem aqui, no store, e valem para todos os canais (Rede local e BLE).
+//
+// Ciclo de vida: pendente → aprovada | recusada.
+//   - Criar não é Operação do Histórico; aprovar é (com retrato), então Desfazer
+//     a aprovação devolve a Solicitação a pendente e a pessoa a não credenciada.
+//   - Quem pediu recebe uma credencial de resgate aleatória (só o hash fica no
+//     banco). Com ela consulta o status e, aprovada, recebe o Token UMA vez. A
+//     aprovação não devolve nada sobre o Token a quem aprova.
+
+// Status da Solicitação.
+const (
+	SolicitacaoPendente = "pendente"
+	SolicitacaoAprovada = "aprovada"
+	SolicitacaoRecusada = "recusada"
+)
+
+var (
+	ErrSolicitacaoNaoEncontrada = errors.New("solicitação não encontrada")
+	ErrSolicitacaoNaoPendente   = errors.New("solicitação já foi resolvida")
+	// ErrSolicitacaoDuplicada: o nome do rol já tem Solicitação pendente ou
+	// aprovada, ou já foi credenciado — uma por nome (ADR-0017).
+	ErrSolicitacaoDuplicada = errors.New("já existe solicitação ou credenciamento para este nome — procure a Mesa")
+	ErrEleicaoEncerrada     = errors.New("a eleição está encerrada")
+)
+
+// Solicitacao é uma linha da fila da Mesa.
+type Solicitacao struct {
+	ID         int64
+	ElectorID  sql.NullInt64 // nome escolhido no rol (nulo: fora do rol)
+	Nome       string
+	LocalNome  string
+	Nascimento sql.NullString
+	Nato       bool
+	Status     string
+	CriadoEm   string
+}
+
+// NoRol diz se a Solicitação casou com um nome do rol.
+func (s Solicitacao) NoRol() bool { return s.ElectorID.Valid }
+
+// ResultadoResgate é o que quem pediu enxerga: o status e, só no primeiro
+// resgate de uma aprovada, o Token.
+type ResultadoResgate struct {
+	Status string
+	Token  string
+}
+
+func hashResgate(resgate string) string {
+	sum := sha256.Sum256([]byte("votacao-ipb:resgate:" + resgate))
+	return hex.EncodeToString(sum[:])
+}
+
+func novaCredencialResgate() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// SolicitarAcessoPeloRol cria uma Solicitação para um nome do rol e devolve a
+// credencial de resgate (entregue só a quem pediu).
+func (s *Store) SolicitarAcessoPeloRol(ctx context.Context, congressID, electorID int64) (string, error) {
+	resgate, err := novaCredencialResgate()
+	if err != nil {
+		return "", err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+
+	if err := podeSolicitar(ctx, tx, congressID); err != nil {
+		return "", err
+	}
+	var e Elector
+	var nato, credenciado, ativas int
+	err = tx.QueryRowContext(ctx, `
+		SELECT e.nome, e.local_id, COALESCE(l.nome, ''), e.nascimento, e.nato, e.credenciado,
+		       (SELECT COUNT(*) FROM solicitacao s
+		        WHERE s.elector_id = e.id AND s.status IN ('pendente', 'aprovada'))
+		FROM elector e LEFT JOIN local l ON l.id = e.local_id
+		WHERE e.id = ? AND e.congress_id = ?`, electorID, congressID).
+		Scan(&e.Nome, &e.LocalID, &e.LocalNome, &e.Nascimento, &nato, &credenciado, &ativas)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", errors.New("não encontrado no rol")
+	}
+	if err != nil {
+		return "", err
+	}
+	if credenciado == 1 || ativas > 0 {
+		return "", ErrSolicitacaoDuplicada
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO solicitacao(congress_id, elector_id, nome, local_id, local_nome, nascimento, nato, resgate_hash)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		congressID, electorID, e.Nome, e.LocalID, e.LocalNome, e.Nascimento, nato, hashResgate(resgate)); err != nil {
+		return "", err
+	}
+	return resgate, tx.Commit()
+}
+
+// podeSolicitar confere as regras do recebimento que valem para qualquer
+// Solicitação: a Eleição não pode estar encerrada (depois da Declaração de
+// Abertura continua valendo — credenciais atrasadas, GTSI).
+func podeSolicitar(ctx context.Context, tx *sql.Tx, congressID int64) error {
+	var encerrada int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT encerrada FROM congress WHERE id = ?`, congressID).Scan(&encerrada); err != nil {
+		return err
+	}
+	if encerrada == 1 {
+		return ErrEleicaoEncerrada
+	}
+	return nil
+}
+
+// SolicitacoesPendentes lista a fila da Mesa (mais antigas primeiro). Para quem
+// está no rol, nome e unidade vêm do rol atual.
+func (s *Store) SolicitacoesPendentes(ctx context.Context, congressID int64) ([]Solicitacao, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT s.id, s.elector_id, COALESCE(e.nome, s.nome),
+		       CASE WHEN e.id IS NOT NULL THEN COALESCE(l.nome, '') ELSE s.local_nome END,
+		       COALESCE(e.nascimento, s.nascimento), COALESCE(e.nato, s.nato), s.status, s.criado_em
+		FROM solicitacao s
+		LEFT JOIN elector e ON e.id = s.elector_id
+		LEFT JOIN local l   ON l.id = e.local_id
+		WHERE s.congress_id = ? AND s.status = 'pendente'
+		ORDER BY s.id`, congressID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Solicitacao
+	for rows.Next() {
+		var sol Solicitacao
+		var nato int
+		if err := rows.Scan(&sol.ID, &sol.ElectorID, &sol.Nome, &sol.LocalNome,
+			&sol.Nascimento, &nato, &sol.Status, &sol.CriadoEm); err != nil {
+			return nil, err
+		}
+		sol.Nato = nato == 1
+		out = append(out, sol)
+	}
+	return out, rows.Err()
+}
+
+// AprovarSolicitacao credencia quem pediu (Presença + Token), como o Credenciar
+// da Mesa, numa Operação do Histórico. O Token fica guardado na Solicitação só
+// até o resgate e NÃO é devolvido a quem aprova.
+func (s *Store) AprovarSolicitacao(ctx context.Context, id int64) error {
+	var congressID int64
+	var electorID sql.NullInt64
+	var status string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT congress_id, elector_id, status FROM solicitacao WHERE id = ?`, id).
+		Scan(&congressID, &electorID, &status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrSolicitacaoNaoEncontrada
+	}
+	if err != nil {
+		return err
+	}
+	if status != SolicitacaoPendente {
+		return ErrSolicitacaoNaoPendente
+	}
+	if !electorID.Valid {
+		return errors.New("solicitação fora do rol ainda não suportada")
+	}
+	desc := s.descCredenciar(ctx, electorID.Int64, " (Solicitação de acesso)")
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := recordOp(ctx, tx, desc); err != nil {
+		return err
+	}
+	code, err := credenciarTx(ctx, tx, congressID, electorID.Int64)
+	if err != nil {
+		return err
+	}
+	// Guarda contra aprovação concorrente: só sai de pendente uma vez.
+	res, err := tx.ExecContext(ctx, `
+		UPDATE solicitacao SET status = 'aprovada', resolvido_em = datetime('now'), token_entregue = ?
+		WHERE id = ? AND status = 'pendente'`, code, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrSolicitacaoNaoPendente
+	}
+	return tx.Commit()
+}
+
+// RolParaSolicitacao lista os nomes do rol que podem ser escolhidos numa
+// Solicitação: só os ainda não credenciados, com a unidade ao lado (homônimos).
+func (s *Store) RolParaSolicitacao(ctx context.Context, congressID int64) ([]Elector, error) {
+	return s.queryElectors(ctx,
+		`SELECT `+electorCols+` FROM elector e`+electorJoins+`
+		 WHERE e.congress_id = ? AND e.credenciado = 0 ORDER BY e.nome`, congressID)
+}
+
+// ConsultarSolicitacao devolve só o status para quem tem a credencial de
+// resgate, sem consumir o Token (a tela de espera consulta a cada tick).
+func (s *Store) ConsultarSolicitacao(ctx context.Context, resgate string) (string, error) {
+	var status string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT status FROM solicitacao WHERE resgate_hash = ?`, hashResgate(resgate)).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrSolicitacaoNaoEncontrada
+	}
+	return status, err
+}
+
+// ResgatarSolicitacao devolve o status para quem tem a credencial de resgate. Na
+// primeira consulta após a aprovação devolve também o Token e o apaga da linha:
+// ele aparece uma única vez.
+func (s *Store) ResgatarSolicitacao(ctx context.Context, resgate string) (ResultadoResgate, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return ResultadoResgate{}, err
+	}
+	defer tx.Rollback()
+	var id int64
+	var r ResultadoResgate
+	var token sql.NullString
+	err = tx.QueryRowContext(ctx,
+		`SELECT id, status, token_entregue FROM solicitacao WHERE resgate_hash = ?`,
+		hashResgate(resgate)).Scan(&id, &r.Status, &token)
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, ErrSolicitacaoNaoEncontrada
+	}
+	if err != nil {
+		return r, err
+	}
+	if r.Status == SolicitacaoAprovada && token.Valid {
+		r.Token = token.String
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE solicitacao SET token_entregue = NULL WHERE id = ?`, id); err != nil {
+			return ResultadoResgate{}, err
+		}
+	}
+	return r, tx.Commit()
+}
+
+// ---------------------------------------------------------------------------
+// Restaurar × estado de quem pediu
+// ---------------------------------------------------------------------------
+
+// estadoEfemeroSolicitacoes é o que pertence a quem pediu, não à Mesa, e por
+// isso sobrevive a um Restaurar do Histórico:
+//   - pedidos pendentes feitos depois do retrato (desfazer outra coisa não pode
+//     sumir com o lugar de alguém na fila);
+//   - o Token de uma aprovada ainda não resgatado (fica fora dos retratos).
+type estadoEfemeroSolicitacoes struct {
+	pendentes []map[string]any // linhas completas (sem token_entregue)
+	tokens    map[int64]string // id da aprovada → Token não resgatado
+}
+
+func lerEstadoEfemeroSolicitacoes(ctx context.Context, tx *sql.Tx) (estadoEfemeroSolicitacoes, error) {
+	ef := estadoEfemeroSolicitacoes{tokens: map[int64]string{}}
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id, congress_id, elector_id, nome, local_id, local_nome, nascimento, nato,
+		       status, criado_em, resgate_hash, token_entregue
+		FROM solicitacao WHERE status = 'pendente' OR token_entregue IS NOT NULL`)
+	if err != nil {
+		return ef, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, congressID int64
+		var electorID, localID sql.NullInt64
+		var nome, localNome, status, criadoEm, hash string
+		var nascimento, token sql.NullString
+		var nato int
+		if err := rows.Scan(&id, &congressID, &electorID, &nome, &localID, &localNome,
+			&nascimento, &nato, &status, &criadoEm, &hash, &token); err != nil {
+			return ef, err
+		}
+		if token.Valid {
+			ef.tokens[id] = token.String
+		}
+		if status == SolicitacaoPendente {
+			ef.pendentes = append(ef.pendentes, map[string]any{
+				"id": id, "congress_id": congressID, "elector_id": electorID, "nome": nome,
+				"local_id": localID, "local_nome": localNome, "nascimento": nascimento,
+				"nato": nato, "criado_em": criadoEm, "resgate_hash": hash,
+			})
+		}
+	}
+	return ef, rows.Err()
+}
+
+// reaplicar devolve o estado de quem pediu depois que o retrato foi carregado.
+// Um pedido pendente só volta se o retrato não tem aquela linha e se o
+// congresso/nome do rol ainda existem; um Token só volta para a mesma
+// Solicitação, se ela continua aprovada no retrato (mesma linha do tempo).
+func (ef estadoEfemeroSolicitacoes) reaplicar(ctx context.Context, tx *sql.Tx) error {
+	for id, tok := range ef.tokens {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE solicitacao SET token_entregue = ?
+			WHERE id = ? AND status = 'aprovada'
+			  AND EXISTS (SELECT 1 FROM token WHERE token = ? AND entregue = 1)`, tok, id, tok); err != nil {
+			return err
+		}
+	}
+	for _, p := range ef.pendentes {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO solicitacao(id, congress_id, elector_id, nome, local_id, local_nome,
+			                        nascimento, nato, status, criado_em, resgate_hash)
+			SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'pendente', ?, ?
+			WHERE EXISTS (SELECT 1 FROM congress WHERE id = ?)
+			  AND (? IS NULL OR EXISTS (SELECT 1 FROM elector WHERE id = ? AND credenciado = 0))
+			  AND (? IS NULL OR EXISTS (SELECT 1 FROM local WHERE id = ?))
+			  AND NOT EXISTS (SELECT 1 FROM solicitacao WHERE id = ? OR resgate_hash = ?)
+			  AND (? IS NULL OR NOT EXISTS (SELECT 1 FROM solicitacao
+			        WHERE elector_id = ? AND status IN ('pendente', 'aprovada')))`,
+			p["id"], p["congress_id"], p["elector_id"], p["nome"], p["local_id"], p["local_nome"],
+			p["nascimento"], p["nato"], p["criado_em"], p["resgate_hash"],
+			p["congress_id"],
+			p["elector_id"], p["elector_id"],
+			p["local_id"], p["local_id"],
+			p["id"], p["resgate_hash"],
+			p["elector_id"], p["elector_id"]); err != nil {
+			return err
+		}
+	}
+	return nil
+}

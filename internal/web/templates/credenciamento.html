@@ -14,6 +14,7 @@
   .cred-row { display:flex; justify-content:space-between; align-items:center; gap:10px;
     border-top:1px solid var(--line); padding:12px 2px; }
   .cred-row .who { cursor:pointer; }
+  #solicitacoes:empty { display:none; }
   #vazio { display:none; color:var(--muted); padding:18px 2px; }
   textarea { width:100%; font-family:var(--sans); font-size:1rem; padding:12px; border-radius:12px;
     border:1.5px solid var(--line); background:var(--surface); color:var(--ink); }
@@ -32,6 +33,11 @@
         <button class="ghost sm" data-modal="m-import" type="button" style="flex:1">Colar lista</button>
         <button class="ghost sm" hx-post="/board/reissue" hx-target="#token-body" hx-swap="innerHTML" style="flex:1">Reemitir token</button>
       </div>
+    </div>
+
+    <div hx-ext="sse" sse-connect="/events">
+      <div class="card" id="solicitacoes" hx-get="/board/solicitacoes/fragment" hx-trigger="load, sse:tick, every 30s"
+           hx-target="this" hx-swap="innerHTML"></div>
     </div>
 
     <div class="card">

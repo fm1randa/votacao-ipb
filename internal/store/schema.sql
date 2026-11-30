@@ -145,3 +145,31 @@ CREATE TABLE IF NOT EXISTS vote (
     CHECK ((kind = 'candidato') = (votee_elector_id IS NOT NULL))
 );
 CREATE INDEX IF NOT EXISTS idx_vote_round ON vote(round_id);
+
+-- Solicitação de acesso (ADR-0017): pedido de credenciamento feito pelo próprio
+-- Delegado (ou Sócio Ativo) pelo celular, que a Mesa aprova ou recusa.
+-- Ciclo de vida: pendente → aprovada | recusada. Uma recusada libera o nome.
+--  * `elector_id` aponta o nome escolhido no rol (nulo para quem está fora do rol);
+--    `nome`/`local_*`/`nascimento`/`nato` guardam os dados enviados.
+--  * `resgate_hash` = SHA-256 da credencial de resgate aleatória que só quem pediu
+--    tem (cookie HttpOnly na Rede local). O Token nunca passa pela Mesa.
+--  * `token_entregue` guarda o Token só até o resgate (apagado ao resgatar) e fica
+--    FORA dos retratos do Histórico (ver snapshotDomain) — elo Token↔pessoa de
+--    curta duração, equivalente ao Elo A que já existe (ADR-0013).
+CREATE TABLE IF NOT EXISTS solicitacao (
+    id              INTEGER PRIMARY KEY,
+    congress_id     INTEGER NOT NULL REFERENCES congress(id) ON DELETE CASCADE,
+    elector_id      INTEGER REFERENCES elector(id) ON DELETE CASCADE,
+    nome            TEXT    NOT NULL,
+    local_id        INTEGER REFERENCES local(id),
+    local_nome      TEXT    NOT NULL DEFAULT '',
+    nascimento      TEXT,
+    nato            INTEGER NOT NULL DEFAULT 0,
+    status          TEXT    NOT NULL DEFAULT 'pendente'
+                    CHECK (status IN ('pendente', 'aprovada', 'recusada')),
+    criado_em       TEXT    NOT NULL DEFAULT (datetime('now')),
+    resolvido_em    TEXT,
+    resgate_hash    TEXT    NOT NULL UNIQUE,
+    token_entregue  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_solicitacao_elector ON solicitacao(elector_id);

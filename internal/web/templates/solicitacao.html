@@ -1,0 +1,113 @@
+{{/* Solicitação de acesso (ADR-0017): telas do votante sem Token e a fila da Mesa. */}}
+
+{{define "solicitar.html"}}<!doctype html><html lang="pt-br"><head><title>Não tenho Token</title>{{template "styles"}}
+<style>
+  .sol-row { display:flex; justify-content:space-between; align-items:center; gap:10px;
+    border-top:1px solid var(--line); padding:12px 2px; }
+  .sol-row form { margin:0; flex:none; }
+  .sol-row button { width:auto; margin:0; }
+  #sol-vazio { display:none; color:var(--muted); padding:18px 2px; }
+</style></head>
+<body><div class="wrap stagger">
+  <div class="brand brand--sm"><img src="/assets/img/logo_ipb.png" alt="IPB"></div>
+  <p class="eyebrow">Solicitação de acesso</p>
+  <h1>Encontre seu nome</h1>
+  <p class="mut">Escolha seu nome no rol. A Mesa confere e aprova; depois disso você entra sozinho, sem digitar código.</p>
+  {{if .Erro}}<div class="erro">{{.Erro}}</div>{{end}}
+  <div class="card">
+    <input type="search" id="sol-busca" placeholder="buscar seu nome…" autocomplete="off">
+    <div id="sol-lista">
+      {{range .Rol}}
+      <div class="sol-row" data-nome="{{.Nome}}">
+        <div><strong>{{.Nome}}</strong>{{if ne ambito "local"}}<br><span class="mut">{{if .Nato}}nato{{else}}{{.LocalNome}}{{end}}</span>{{end}}</div>
+        <form method="post" action="/delegado/solicitar">
+          <input type="hidden" name="elector_id" value="{{.ID}}">
+          <button type="submit" class="sm">Sou eu</button>
+        </form>
+      </div>
+      {{end}}
+      <div id="sol-vazio">Ninguém encontrado. Procure a Mesa.</div>
+    </div>
+  </div>
+  <a class="ghost btn" href="/delegado/login">Voltar</a>
+  <script>
+    var busca = document.getElementById('sol-busca');
+    function norm(s){ return s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase(); }
+    function apply(){
+      var q = norm(busca.value || ''), n = 0;
+      document.querySelectorAll('.sol-row').forEach(function(r){
+        var show = norm(r.dataset.nome).includes(q); r.style.display = show ? '' : 'none'; if (show) n++;
+      });
+      document.getElementById('sol-vazio').style.display = n ? 'none' : 'block';
+    }
+    busca.addEventListener('input', apply); apply();
+    document.querySelectorAll('.sol-row form').forEach(function(f){
+      f.addEventListener('submit', function(e){
+        if (!confirm('Confirmar que você é ' + f.closest('.sol-row').dataset.nome + '?')) e.preventDefault();
+      });
+    });
+  </script>
+</div></body></html>{{end}}
+
+{{define "aguardando.html"}}<!doctype html><html lang="pt-br"><head><title>Aguardando a Mesa</title>{{template "styles"}}{{template "htmxjs"}}</head>
+<body><div class="wrap stagger">
+  <div class="brand brand--sm"><img src="/assets/img/logo_ipb.png" alt="IPB"></div>
+  <p class="eyebrow">Solicitação de acesso</p>
+  <div hx-ext="sse" sse-connect="/events">
+    <div hx-get="/delegado/aguardando/fragment" hx-trigger="sse:tick, every 15s" hx-target="this" hx-swap="innerHTML">
+      {{template "aguardandoLive" .}}
+    </div>
+  </div>
+</div></body></html>{{end}}
+
+{{define "aguardandoLive"}}
+  {{if eq .Status "pendente"}}
+    <h1>Aguardando a Mesa</h1>
+    <div class="card">
+      <div class="row">
+        <p style="margin:0">Seu pedido chegou. Deixe esta tela aberta: quando a Mesa aprovar, você entra sozinho.</p>
+        <span class="dot" style="background:var(--gold)" title="aguardando"></span>
+      </div>
+    </div>
+    <p class="mut">Pode recarregar a página — você não perde o seu lugar na fila.</p>
+  {{else}}
+    <h1>Procure a Mesa</h1>
+    <div class="card"><p style="margin:0">Seu acesso já foi entregue. Se você não está conseguindo votar, procure a Mesa.</p></div>
+    <a class="ghost btn" href="/">Início</a>
+  {{end}}
+{{end}}
+
+{{define "acesso_aprovado.html"}}<!doctype html><html lang="pt-br"><head><title>Acesso aprovado</title>{{template "styles"}}</head>
+<body><div class="wrap">
+  <div class="card stagger" style="text-align:center; margin-top:36px">
+    <p class="eyebrow">Acesso aprovado</p>
+    <h2 style="margin-top:0">Este é o seu código</h2>
+    <p class="big" style="letter-spacing:.12em">{{.Token}}</p>
+    <p class="mut">Ele aparece só agora. Guarde-o de cabeça: serve para entrar de novo em outro aparelho. Não mostre a ninguém.</p>
+    <a class="btn" href="/delegado" style="margin-top:14px">Entrar</a>
+  </div>
+</div></body></html>{{end}}
+
+{{/* Fila da Mesa (tela de Credenciamento). Nunca mostra Token. */}}
+{{define "solicitacoesFila"}}
+  {{- if .Pendentes}}
+    <p class="eyebrow" style="margin-top:0">Solicitações de acesso · {{len .Pendentes}}</p>
+    {{range .Pendentes}}
+    <div class="cred-row">
+      <div><strong>{{.Nome}}</strong>
+        <br><span class="mut">{{if ne ambito "local"}}{{if .Nato}}nato{{else}}{{.LocalNome}}{{end}} · {{end}}{{if .Nascimento.Valid}}{{dataBR .Nascimento.String}} · {{end}}{{.CriadoEm}}{{if .NoRol}} · no rol{{end}}</span></div>
+      <div style="flex:none">
+        <button class="sm" hx-post="/board/solicitacoes/aprovar" hx-vals='{"id": {{.ID}}}'
+          hx-target="#solicitacoes" hx-swap="innerHTML">Aprovar</button>
+      </div>
+    </div>
+    {{end}}
+  {{- end}}
+{{- end}}
+
+{{/* resposta da aprovação: fila + linha do rol + contadores (OOB). Sem Token. */}}
+{{define "solicitacaoAprovada" -}}
+  {{template "solicitacoesFila" .}}
+  {{- if .Row.ID}}{{template "credRow" (dict "E" .Row "OOB" true)}}{{end -}}
+  <div id="cred-counts" hx-swap-oob="innerHTML">{{template "credCounts" .Quorum}}</div>
+{{- end}}

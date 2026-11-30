@@ -17,7 +17,16 @@ import (
 // (logo, reversível). `operation` e `setting` ficam de fora dos snapshots.
 
 // Tabelas de domínio capturadas no snapshot (ordem filhos→pais ajuda no DELETE).
-var domainTables = []string{"vote", "round_candidate", "round", "position", "token", "elector", "local", "congress"}
+var domainTables = []string{"vote", "round_candidate", "round", "position", "solicitacao", "token", "elector", "local", "congress"}
+
+// snapshotSelect troca o SELECT * de tabelas com colunas que NÃO podem ir para
+// o retrato. O Token guardado numa Solicitação aprovada até o resgate
+// (token_entregue) fica fora: o Histórico é permanente e não pode guardar o elo
+// Token↔pessoa (ADR-0013, ADR-0017). O Restaurar o preserva à parte.
+var snapshotSelect = map[string]string{
+	"solicitacao": `SELECT id, congress_id, elector_id, nome, local_id, local_nome, nascimento, nato,
+		status, criado_em, resolvido_em, resgate_hash FROM solicitacao`,
+}
 
 type rowQuerier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
@@ -27,7 +36,11 @@ type rowQuerier interface {
 func snapshotDomain(ctx context.Context, q rowQuerier) (string, error) {
 	out := map[string][]map[string]any{}
 	for _, t := range domainTables {
-		rows, err := q.QueryContext(ctx, "SELECT * FROM "+t)
+		sel, ok := snapshotSelect[t]
+		if !ok {
+			sel = "SELECT * FROM " + t
+		}
+		rows, err := q.QueryContext(ctx, sel)
 		if err != nil {
 			return "", err
 		}
@@ -71,6 +84,10 @@ func restoreDomain(ctx context.Context, tx *sql.Tx, snap string) error {
 	if err := dec.Decode(&data); err != nil {
 		return err
 	}
+	efemero, err := lerEstadoEfemeroSolicitacoes(ctx, tx)
+	if err != nil {
+		return err
+	}
 	for _, t := range domainTables { // filhos→pais
 		if _, err := tx.ExecContext(ctx, "DELETE FROM "+t); err != nil {
 			return err
@@ -93,7 +110,7 @@ func restoreDomain(ctx context.Context, tx *sql.Tx, snap string) error {
 			}
 		}
 	}
-	return nil
+	return efemero.reaplicar(ctx, tx)
 }
 
 // normalizeJSON converte json.Number em int64/float64 (preserva IDs inteiros).
@@ -342,6 +359,7 @@ func (s *Store) ReiniciarEleicao(ctx context.Context, congressID int64) error {
 		`DELETE FROM vote`,
 		`DELETE FROM round_candidate`,
 		`DELETE FROM round`,
+		`DELETE FROM solicitacao WHERE congress_id = ?`,
 		`UPDATE elector SET presente = 0, credenciado = 0 WHERE congress_id = ?`,
 		`UPDATE token SET entregue = 0, entregue_em = NULL WHERE congress_id = ?`,
 		`UPDATE position SET status = 'pendente', eleito_elector_id = NULL WHERE congress_id = ?`,

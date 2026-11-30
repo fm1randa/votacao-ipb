@@ -459,13 +459,7 @@ func (s *Store) queryElectors(ctx context.Context, query string, args ...interfa
 // numa transação. Devolve o código do token. No âmbito local o ato é a Chamada
 // (Art. 86) — muda só a descrição no Histórico.
 func (s *Store) Credenciar(ctx context.Context, congressID, electorID int64) (string, error) {
-	var nome string
-	s.db.QueryRowContext(ctx, `SELECT nome FROM elector WHERE id = ?`, electorID).Scan(&nome)
-	desc := "Credenciou " + nome
-	if cong, err := s.FirstCongress(ctx); err == nil && cong.Ambito == AmbitoLocal {
-		desc = "Registrou na chamada: " + nome
-	}
-	if err := s.snapshotOp(ctx, desc); err != nil {
+	if err := s.snapshotOp(ctx, s.descCredenciar(ctx, electorID, "")); err != nil {
 		return "", err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -473,7 +467,31 @@ func (s *Store) Credenciar(ctx context.Context, congressID, electorID int64) (st
 		return "", err
 	}
 	defer tx.Rollback()
+	code, err := credenciarTx(ctx, tx, congressID, electorID)
+	if err != nil {
+		return "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	return code, nil
+}
 
+// descCredenciar monta a descrição do Credenciamento no Histórico ("Credenciou
+// Fulano"; no âmbito local, a Chamada). `sufixo` marca a origem, ex.:
+// " (Solicitação de acesso)".
+func (s *Store) descCredenciar(ctx context.Context, electorID int64, sufixo string) string {
+	var nome string
+	s.db.QueryRowContext(ctx, `SELECT nome FROM elector WHERE id = ?`, electorID).Scan(&nome)
+	if cong, err := s.FirstCongress(ctx); err == nil && cong.Ambito == AmbitoLocal {
+		return "Registrou na chamada: " + nome + sufixo
+	}
+	return "Credenciou " + nome + sufixo
+}
+
+// credenciarTx marca presença/credenciado e entrega o próximo Token livre dentro
+// de `tx`. Núcleo comum do Credenciar da Mesa e da aprovação de Solicitação.
+func credenciarTx(ctx context.Context, tx *sql.Tx, congressID, electorID int64) (string, error) {
 	res, err := tx.ExecContext(ctx,
 		`UPDATE elector SET credenciado = 1, presente = 1 WHERE id = ? AND congress_id = ?`,
 		electorID, congressID)
@@ -492,13 +510,7 @@ func (s *Store) Credenciar(ctx context.Context, congressID, electorID int64) (st
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", errors.New("não há tokens disponíveis na pilha")
 	}
-	if err != nil {
-		return "", err
-	}
-	if err := tx.Commit(); err != nil {
-		return "", err
-	}
-	return code, nil
+	return code, err
 }
 
 // SetPresente registra saída (false) ou reentrada (true) de alguém já credenciado.
