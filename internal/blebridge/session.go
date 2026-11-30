@@ -48,11 +48,15 @@ type OutboundPeer struct {
 // ActionResult é o retorno JSON padronizado de todas as operações que podem
 // gerar tráfego BLE ou atualizar a interface.
 type ActionResult struct {
-	OK      bool           `json:"ok"`
-	Error   string         `json:"error,omitempty"`
-	QRVote  string         `json:"qr_vote,omitempty"` // fallback V1:... ao votar
-	Send    []OutboundPeer `json:"send,omitempty"`
-	State   StateSnapshot  `json:"state"`
+	OK          bool                `json:"ok"`
+	Error       string              `json:"error,omitempty"`
+	QRVote      string              `json:"qr_vote,omitempty"`       // fallback V1:... ao votar
+	IssuedToken string              `json:"issued_token,omitempty"`  // token entregue no Credenciamento/Reemissão
+	ReportText  string              `json:"report_text,omitempty"`   // ata/relatório pronto para compartilhar
+	Elections   []ElectionListItem  `json:"elections,omitempty"`     // lista de eleições no gerenciador
+	Atribuicao  *AtribuicaoSnapshot `json:"atribuicao,omitempty"`    // texto do GTSI do cargo
+	Send        []OutboundPeer      `json:"send,omitempty"`
+	State       StateSnapshot       `json:"state"`
 }
 
 // SpikeTokenInfo exibe um token emitido no banco do spike para facilitar testes
@@ -163,24 +167,27 @@ type StatsSnapshot struct {
 
 // StateSnapshot é a fotografia completa entregue à UI iOS/Android.
 type StateSnapshot struct {
-	Role           string               `json:"role"`
-	ServiceUUID    string               `json:"service_uuid"`
-	CharTXUUID     string               `json:"char_tx_uuid"`
-	CharRXUUID     string               `json:"char_rx_uuid"`
-	ElectionID     string               `json:"election_id,omitempty"`
-	SAS            string               `json:"sas,omitempty"`
-	LocalName      string               `json:"local_name,omitempty"`
-	PairingURI     string               `json:"pairing_uri,omitempty"`
-	Paired         bool                 `json:"paired"`
-	PendingPairing *PendingPairing      `json:"pending_pairing,omitempty"`
-	SpikeTokens    []SpikeTokenInfo     `json:"spike_tokens,omitempty"`
-	Anuncio        *AnuncioSnapshot     `json:"anuncio,omitempty"`
-	Cedula         *CedulaSnapshot      `json:"cedula,omitempty"`
-	Resultado      *ResultadoSnapshot   `json:"resultado,omitempty"`
-	VoteTracker    *VoteTrackerSnapshot `json:"vote_tracker,omitempty"`
-	Peers          []PeerSnapshot       `json:"peers"`
-	Stats          StatsSnapshot        `json:"stats"`
-	Logs           []string             `json:"logs"`
+	Role                string                   `json:"role"`
+	ServiceUUID         string                   `json:"service_uuid"`
+	CharTXUUID          string                   `json:"char_tx_uuid"`
+	CharRXUUID          string                   `json:"char_rx_uuid"`
+	ElectionID          string                   `json:"election_id,omitempty"`
+	SAS                 string                   `json:"sas,omitempty"`
+	LocalName           string                   `json:"local_name,omitempty"`
+	PairingURI          string                   `json:"pairing_uri,omitempty"`
+	Paired              bool                     `json:"paired"`
+	PendingPairing      *PendingPairing          `json:"pending_pairing,omitempty"`
+	SpikeTokens         []SpikeTokenInfo         `json:"spike_tokens,omitempty"`
+	Board               *BoardManagementSnapshot `json:"board,omitempty"`
+	Anuncio             *AnuncioSnapshot         `json:"anuncio,omitempty"`
+	Cedula              *CedulaSnapshot          `json:"cedula,omitempty"`
+	Resultado           *ResultadoSnapshot       `json:"resultado,omitempty"`
+	ResultadosHistorico []ResultadoSnapshot      `json:"resultados_historico,omitempty"`
+	VoteTracker         *VoteTrackerSnapshot     `json:"vote_tracker,omitempty"`
+	TokenValidation     *TokenValidationSnapshot `json:"token_validation,omitempty"`
+	Peers               []PeerSnapshot           `json:"peers"`
+	Stats               StatsSnapshot            `json:"stats"`
+	Logs                []string                 `json:"logs"`
 }
 
 type peerLink struct {
@@ -223,6 +230,7 @@ type Session struct {
 
 	// Estado de Mesa
 	st          *store.Store
+	activeFile  string
 	congID      int64
 	posIDs      []int64
 	activePos   int
@@ -231,9 +239,11 @@ type Session struct {
 	spikeTokens []SpikeTokenInfo
 
 	// Estado de Delegado / Relay
-	relay      *bleproto.RelayNode
-	discovered *discoveredBoard
-	vote       *pendingVoteState
+	relay          *bleproto.RelayNode
+	discovered     *discoveredBoard
+	vote           *pendingVoteState
+	tokenCheck     *pendingTokenCheck
+	resultadosHist []ResultadoSnapshot
 
 	// Links GATT ativos
 	peers map[string]*peerLink
@@ -414,6 +424,7 @@ func (s *Session) stopLocked() {
 		s.st = nil
 	}
 	s.role = RoleIdle
+	s.activeFile = ""
 	s.congID = 0
 	s.posIDs = nil
 	s.activePos = 0
@@ -422,6 +433,8 @@ func (s *Session) stopLocked() {
 	s.relay = nil
 	s.discovered = nil
 	s.vote = nil
+	s.tokenCheck = nil
+	s.resultadosHist = nil
 	clear(s.peers)
 }
 
@@ -702,8 +715,11 @@ func (s *Session) handleVoterPacketLocked(from *peerLink, raw []byte) []Outbound
 
 	s.logLocked("RX %s (%dB, ttl=%d) de %s", packetTypeName(pkt.Header.Type), len(raw), pkt.Header.TTL, shortPeerID(from.id))
 
-	// Verifica se chegou recibo confirmando o voto pendente deste aparelho.
+	// Verifica se chegou recibo confirmando voto pendente ou validação de token,
+	// e registra resultado assinado no histórico da sessão.
 	s.checkPendingVoteReceiptLocked()
+	s.checkPendingTokenValidationLocked()
+	s.recordResultadoHistoryLocked()
 
 	var out []OutboundPeer
 	if len(relayRaw) > 0 {
@@ -1098,6 +1114,7 @@ func (s *Session) snapshotLocked() StateSnapshot {
 			snap.PairingURI = k.PairingURI()
 			snap.Paired = true
 			snap.SpikeTokens = append([]SpikeTokenInfo(nil), s.spikeTokens...)
+			snap.Board = s.buildBoardManagementLocked()
 			snap.Stats.HasRoundSecrets = s.board.HasRoundSecrets()
 
 			if raw := s.board.AnuncioPacket(); len(raw) > 0 {
@@ -1139,6 +1156,12 @@ func (s *Session) snapshotLocked() StateSnapshot {
 			}
 			if res, ok := s.relay.ResultadoAtual(); ok {
 				snap.Resultado = toResultadoSnapshot(res)
+			}
+			if len(s.resultadosHist) > 0 {
+				snap.ResultadosHistorico = append([]ResultadoSnapshot(nil), s.resultadosHist...)
+			}
+			if s.tokenCheck != nil {
+				snap.TokenValidation = s.tokenCheck.snapshot()
 			}
 		} else if s.discovered != nil {
 			snap.PendingPairing = &PendingPairing{

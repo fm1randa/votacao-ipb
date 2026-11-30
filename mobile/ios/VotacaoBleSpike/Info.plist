@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>O app usa Bluetooth para encontrar a eleição por perto, receber a cédula e enviar seu voto em sigilo sem internet.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>A câmera é usada para ler o QR Code da eleição ou o QR Code de contingência de um voto.</string>
+</dict>
+</plist>

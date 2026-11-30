@@ -80,6 +80,26 @@ func AtribuicoesCargo(ambito, sociedade, role string) (Atribuicao, bool) {
 	return a, true
 }
 
+// AtribuicaoPorRef busca o texto do GTSI pela referência enviada na cédula BLE
+// (ex.: "Específica UMP, Art. 28"), permitindo ao celular do Delegado exibir
+// as atribuições offline sem trafegar o texto completo pela malha.
+func AtribuicaoPorRef(ref string) (Atribuicao, bool) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return Atribuicao{}, false
+	}
+	for _, segs := range atribuicoes {
+		for _, roles := range segs {
+			for _, a := range roles {
+				if a.Ref == ref {
+					return a, true
+				}
+			}
+		}
+	}
+	return Atribuicao{}, false
+}
+
 var atribuicoes = map[string]map[string]map[string]Atribuicao{
 	"UMP": {
 		"local": {
