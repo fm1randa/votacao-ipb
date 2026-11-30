@@ -4,23 +4,18 @@ plugins {
 }
 
 android {
-    namespace = "app.votacao.host"
+    namespace = "app.votacao.ipb"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "app.votacao.host"
-        minSdk = 26 // LocalOnlyHotspot exige API 26+
+        applicationId = "app.votacao.ipb"
+        minSdk = 26 // Android 8+ (validado em Android 11 / API 30 e posteriores)
         targetSdk = 34
-        versionCode = (project.findProperty("votacaoVersionCode") as String?)?.toInt() ?: 1
-        versionName = (project.findProperty("votacaoVersionName") as String?) ?: "0.0-dev"
-        ndk { abiFilters += "arm64-v8a" }
-    }
-
-    // O binário Go vai como "lib nativa" e precisa ser EXTRAÍDO para o disco
-    // (nativeLibraryDir) para podermos dar exec() nele — W^X do Android só
-    // permite executar binários vindos do APK por esse caminho.
-    packaging {
-        jniLibs { useLegacyPackaging = true }
+        versionCode = (project.findProperty("votacaoVersionCode") as String?)?.toInt() ?: 2
+        versionName = (project.findProperty("votacaoVersionName") as String?) ?: "2.0.0"
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
     }
 
     val releaseKeystore = System.getenv("ANDROID_KEYSTORE_FILE")
@@ -52,6 +47,6 @@ android {
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
-    // Geração dos QR codes (Wi-Fi e URL) — zxing core puro, sem UI.
     implementation("com.google.zxing:core:3.5.3")
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
 }

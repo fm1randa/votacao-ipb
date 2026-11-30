@@ -1,5 +1,3 @@
-// Projeto Gradle standalone — o app Android mora dentro do monorepo Go
-// (~/Repositories/votacao-ipb/android), mas não participa do go.mod.
 pluginManagement {
     repositories {
         google()
@@ -14,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "votacao-android"
+rootProject.name = "votacao-ipb-android"
 include(":app")

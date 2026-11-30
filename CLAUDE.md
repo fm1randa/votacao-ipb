@@ -44,8 +44,17 @@ A linguagem segue o GTSI da IPB e é toda em **português**. Não invente termos
   (texto do GTSI), `settings.go` (PIN).
 - `internal/web/` — handlers HTTP, `html/template` embutido + htmx + SSE.
   Rotas em `Routes()` (`web.go`). A mesa fica atrás de PIN (`auth`/`authPIN`).
-- `android/` — projeto Gradle **separado** (fora do go.mod): casca fina que
-  hospeda o servidor no celular. Ver `android/README.md`.
+- `internal/bleproto/` — protocolo binário BLE Mesh v1 (ADR-0016): envelopes
+  Ed25519 + NaCl Box, fragmentação GATT, dedupe e relay multi-hop.
+- `internal/blebridge/` — controlador de sessão unificado compartilhado pelos
+  apps móveis (`Session`, gestão completa da Mesa, coexistência BLE + servidor
+  HTTP/SSE `internal/web` sobre o mesmo `*store.Store`).
+- `gobridge/` — ponte C-archive (iOS) e JNI `c-shared` (Android) para `internal/blebridge`.
+- `android/` — aplicativo nativo Android unificado (**Votação IPB**, `app.votacao.ipb`)
+  com Bluetooth (BLE Mesh) + Rede local (Wi-Fi/Telão). Ver `android/README.md`.
+- `ios/` — aplicativo nativo iOS unificado (**Votação IPB**, `app.votacao.ipb`)
+  com Bluetooth (BLE Mesh) + Rede local (Wi-Fi/Telão). Ver `ios/README.md`.
+- `scripts/` — orquestrador E2E físico (`run-e2e-hardware.py`).
 
 ## Convenções
 

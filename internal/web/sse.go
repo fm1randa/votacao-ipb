@@ -82,5 +82,8 @@ func (s *Server) mut(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		h(w, r)
 		s.hub.Broadcast()
+		if fn := s.onMutation.Load(); fn != nil && *fn != nil {
+			(*fn)()
+		}
 	}
 }

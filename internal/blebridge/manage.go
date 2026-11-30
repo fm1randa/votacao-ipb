@@ -180,6 +180,8 @@ func (s *Session) Dispatch(rawJSON string) ActionResult {
 		Indicados  []int64 `json:"indicados"`
 		Token      string  `json:"token"`
 		Ref        string  `json:"ref"`
+		Addr       string  `json:"addr"`
+		Host       string  `json:"host"`
 	}
 	if err := json.Unmarshal([]byte(rawJSON), &req); err != nil {
 		s.mu.Lock()
@@ -226,6 +228,10 @@ func (s *Session) Dispatch(rawJSON string) ActionResult {
 		return s.VoterValidateToken(req.Token)
 	case "atribuicao_por_ref":
 		return s.AtribuicaoPorRef(req.Ref)
+	case "lan_start":
+		return s.StartLAN(req.Addr, req.Host)
+	case "lan_stop":
+		return s.StopLAN()
 	default:
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -327,7 +333,7 @@ func (s *Session) CreateElection(dataDir, ambito, sociedade, nome string, ano in
 		return s.errResultLocked(err.Error())
 	}
 
-	return s.attachBoardStoreLocked(ctx, st, file, congID)
+	return s.attachBoardStoreLocked(ctx, st, dataDir, file, congID)
 }
 
 // OpenElection abre uma Eleição existente em dataDir preservando suas chaves
@@ -363,7 +369,7 @@ func (s *Session) OpenElection(dataDir, file string) ActionResult {
 		return s.errResultLocked("eleição não configurada")
 	}
 	_ = mgr.SetActive(file)
-	return s.attachBoardStoreLocked(ctx, st, file, cong.ID)
+	return s.attachBoardStoreLocked(ctx, st, dataDir, file, cong.ID)
 }
 
 // DeleteElection exclui permanentemente uma Eleição salva em disco.
@@ -385,13 +391,15 @@ func (s *Session) DeleteElection(dataDir, file string) ActionResult {
 	return s.okResultLocked(nil)
 }
 
-func (s *Session) attachBoardStoreLocked(ctx context.Context, st *store.Store, file string, congID int64) ActionResult {
+func (s *Session) attachBoardStoreLocked(ctx context.Context, st *store.Store, dataDir, file string, congID int64) ActionResult {
 	keys, err := loadOrCreateBoardKeys(ctx, st)
 	if err != nil {
 		_ = st.Close()
 		return s.errResultLocked(fmt.Sprintf("falha nas chaves BLE: %v", err))
 	}
-	engine, err := bleproto.NewBoardEngineForStore(st, keys, nil)
+	engine, err := bleproto.NewBoardEngineForStore(st, keys, func() {
+		s.broadcastWebIfRunning()
+	})
 	if err != nil {
 		_ = st.Close()
 		return s.errResultLocked(err.Error())
@@ -409,6 +417,7 @@ func (s *Session) attachBoardStoreLocked(ctx context.Context, st *store.Store, f
 
 	s.role = RoleBoard
 	s.st = st
+	s.dataDir = dataDir
 	s.activeFile = file
 	s.congID = congID
 	s.posIDs = posIDs
@@ -646,6 +655,7 @@ func (s *Session) syncBoardAndBroadcastLocked(logMsg string) ActionResult {
 		bcast = append(bcast, res)
 	}
 	out := s.broadcastLocked(bcast, "")
+	s.broadcastWebIfRunningLocked()
 	s.logLocked("%s · difundido para %d par(es)", logMsg, len(out))
 	return s.okResultLocked(out)
 }

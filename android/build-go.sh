@@ -1,33 +1,54 @@
 #!/usr/bin/env bash
-# Compila o servidor Go da raiz do repo e o empacota como "biblioteca nativa"
-# do app Android (jniLibs/arm64-v8a/libvotacao.so).
-#
-# Por que .so? O W^X do Android (API 29+) só permite exec() de binários que
-# vieram do APK pelo caminho das bibliotecas nativas (nativeLibraryDir) — o
-# mesmo truque do Termux. O "lib...so" é, na verdade, o executável Go.
-#
-# Duas pegadinhas do Android, corrigidas com patch ELF direto (em vez de
-# depender do termux-elf-cleaner):
-#  1. PT_INTERP: o Go PIE aponta para /lib/ld-linux-aarch64.so.1, que não
-#     existe no Android (exec falha com ENOENT) → vira /system/bin/linker64;
-#  2. PT_TLS: o Bionic ARM64 exige TLS alinhado em 64 bytes; o Go alinha em 8
-#     ("TLS segment is underaligned") → p_align vira 64.
+# Compila o motor Go (BLE + Web/LAN + SQLite) + shim JNI como libvotacao_ble.so
+# para Android (arm64-v8a e armeabi-v7a, compatível com Android 8..16).
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
-OUT="android/app/src/main/jniLibs/arm64-v8a"
-mkdir -p "$OUT"
-
-echo "==> go build (linux/arm64, PIE)"
-LDFLAGS=""
-if [[ -n "${VERSION:-}" ]]; then
-  LDFLAGS="-X votacao-ipb/internal/web.Version=${VERSION}"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+JNILIBS="$ROOT/android/app/src/main/jniLibs"
+API=26
+LDFLAGS="-s -w"
+if [ -n "${VERSION:-}" ]; then
+  LDFLAGS="$LDFLAGS -X votacao-ipb/internal/web.Version=$VERSION"
 fi
-GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -buildmode=pie -trimpath \
-  -ldflags "$LDFLAGS" -o "$OUT/libvotacao.so" .
 
-echo "==> patch ELF p/ Android (PT_INTERP -> linker64; PT_TLS align -> 64)"
-python3 "$(dirname "$0")/patch-elf-android.py" "$OUT/libvotacao.so"
+find_ndk() {
+  for cand in "${ANDROID_NDK_HOME:-}" "${ANDROID_NDK_LATEST_HOME:-}" "${ANDROID_NDK_ROOT:-}"; do
+    if [ -n "$cand" ] && [ -d "$cand" ]; then
+      echo "$cand"
+      return
+    fi
+  done
+  local sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
+  if [ -d "$sdk/ndk" ]; then
+    ls -d "$sdk/ndk"/* 2>/dev/null | sort -V | tail -n 1
+    return
+  fi
+  return 1
+}
 
-ls -lh "$OUT/libvotacao.so"
-echo "==> pronto. Agora: cd android && ./gradlew assembleDebug"
+NDK="$(find_ndk || true)"
+if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
+  echo "ERRO: Android NDK não encontrado. Defina ANDROID_NDK_HOME ou instale via sdkmanager." >&2
+  exit 1
+fi
+
+HOST_TAG="$(ls "$NDK/toolchains/llvm/prebuilt" | head -n 1)"
+BIN="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin"
+
+build_abi() {
+  local abi="$1" goarch="$2" goarm="$3" cc="$4"
+  local outdir="$JNILIBS/$abi"
+  mkdir -p "$outdir"
+  echo "==> Android $abi (GOARCH=$goarch)"
+  (cd "$ROOT" && \
+    CGO_ENABLED=1 GOOS=android GOARCH="$goarch" GOARM="$goarm" \
+    CC="$BIN/$cc" \
+    go build -buildmode=c-shared -trimpath -ldflags "$LDFLAGS" \
+      -o "$outdir/libvotacao_ble.so" ./gobridge)
+  rm -f "$outdir/libvotacao_ble.h"
+}
+
+build_abi arm64-v8a   arm64 "" aarch64-linux-android${API}-clang
+build_abi armeabi-v7a arm   7  armv7a-linux-androideabi${API}-clang
+
+echo "ok: $JNILIBS"

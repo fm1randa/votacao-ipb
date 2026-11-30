@@ -83,13 +83,16 @@ internal/web/web.go           servidor, rotas, PIN, termos por âmbito, eleitor/
 internal/web/web_board.go     handlers da mesa + relatório
 internal/web/web_eleicoes.go  gerenciador de eleições (criar/abrir/resetar/excluir)
 internal/web/templates/       html/template embutidos
-android/                      app Android "casca fina" (SPIKE) — hospeda o servidor
-                              no celular: LocalOnlyHotspot + 2 QR codes; ver android/README.md
-android/build-go.sh           compila o servidor Go → jniLibs/arm64-v8a/libvotacao.so
+internal/bleproto/            protocolo BLE Mesh v1 (ADR-0016): Ed25519 + NaCl Box + relay
+internal/blebridge/           controlador unificado (BLE Mesh + servidor HTTP/SSE)
+gobridge/                     ponte C-archive (iOS) e JNI (Android) para internal/blebridge
+android/                      app Android unificado (BLE Mesh + Rede local); ver android/README.md
+ios/                          app iOS unificado (BLE Mesh + Rede local); ver ios/README.md
+scripts/                      orquestrador E2E físico (run-e2e-hardware.py)
 ```
 
-> O repositório é um **monorepo**: o app Android mora em `android/` (projeto
-> Gradle standalone, fora do go.mod).
+> O repositório é um **monorepo**: os apps nativos unificados moram em `android/` e `ios/`
+> (fora do `go.mod`), compartilhando o mesmo motor Go via `gobridge/`.
 
 ## Releases
 

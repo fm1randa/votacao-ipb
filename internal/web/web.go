@@ -36,7 +36,24 @@ type Server struct {
 	addr string // porta de escuta (ex. ":8090") — usada no QR/baseURL
 	host string // override do -host: IP/host anunciado (QR, telão); "" = autodetectar
 
-	congCache atomic.Value // congEntry — alimenta os termos por âmbito (TTL curto)
+	onMutation atomic.Pointer[func()] // hook opcional para sincronizar BLE quando houver mutação Web
+	congCache  atomic.Value           // congEntry — alimenta os termos por âmbito (TTL curto)
+}
+
+// Broadcast dispara um tick SSE para todos os navegadores/telões conectados.
+func (s *Server) Broadcast() { s.hub.Broadcast() }
+
+// BaseURL devolve a URL pública na LAN (ex.: "http://192.168.0.10:8090").
+func (s *Server) BaseURL() string { return s.baseURL() }
+
+// SetOnMutation registra um callback chamado após mutações HTTP (voto web,
+// credenciamento, abertura/encerramento) para coexistência com o BLE Mesh.
+func (s *Server) SetOnMutation(fn func()) {
+	if fn == nil {
+		s.onMutation.Store(nil)
+		return
+	}
+	s.onMutation.Store(&fn)
 }
 
 // db devolve o Store da Eleição ativa. Handlers em voo seguram o ponteiro que

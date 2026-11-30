@@ -22,10 +22,12 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"votacao-ipb/internal/bleproto"
 	"votacao-ipb/internal/store"
+	"votacao-ipb/internal/web"
 )
 
 const (
@@ -179,6 +181,7 @@ type StateSnapshot struct {
 	PendingPairing      *PendingPairing          `json:"pending_pairing,omitempty"`
 	SpikeTokens         []SpikeTokenInfo         `json:"spike_tokens,omitempty"`
 	Board               *BoardManagementSnapshot `json:"board,omitempty"`
+	Lan                 *LanSnapshot             `json:"lan,omitempty"`
 	Anuncio             *AnuncioSnapshot         `json:"anuncio,omitempty"`
 	Cedula              *CedulaSnapshot          `json:"cedula,omitempty"`
 	Resultado           *ResultadoSnapshot       `json:"resultado,omitempty"`
@@ -230,6 +233,7 @@ type Session struct {
 
 	// Estado de Mesa
 	st          *store.Store
+	dataDir     string
 	activeFile  string
 	congID      int64
 	posIDs      []int64
@@ -237,6 +241,11 @@ type Session struct {
 	board       *bleproto.BoardEngine
 	boardDedupe *bleproto.DedupeCache
 	spikeTokens []SpikeTokenInfo
+
+	// Servidor HTTP / Rede Local (coexistindo sobre o mesmo *store.Store)
+	lanSrv   *lanHandle
+	lanWeb   atomic.Pointer[web.Server]
+	webDirty atomic.Bool
 
 	// Estado de Delegado / Relay
 	relay          *bleproto.RelayNode
@@ -301,7 +310,9 @@ func (s *Session) StartBoard(dataDir string) ActionResult {
 		return s.errResultLocked(fmt.Sprintf("falha ao gerar chaves da Mesa: %v", err))
 	}
 
-	engine, err := bleproto.NewBoardEngineForStore(st, keys, nil)
+	engine, err := bleproto.NewBoardEngineForStore(st, keys, func() {
+		s.broadcastWebIfRunning()
+	})
 	if err != nil {
 		_ = st.Close()
 		return s.errResultLocked(fmt.Sprintf("falha ao criar BoardEngine: %v", err))
@@ -313,6 +324,8 @@ func (s *Session) StartBoard(dataDir string) ActionResult {
 
 	s.role = RoleBoard
 	s.st = st
+	s.dataDir = dataDir
+	s.activeFile = "ble_spike.db"
 	s.congID = congID
 	s.posIDs = posIDs
 	s.activePos = 0
@@ -415,6 +428,7 @@ func (s *Session) Stop() ActionResult {
 }
 
 func (s *Session) stopLocked() {
+	s.stopLANLocked()
 	if s.board != nil {
 		s.board.ClearRoundSecrets()
 		s.board = nil
@@ -424,7 +438,9 @@ func (s *Session) stopLocked() {
 		s.st = nil
 	}
 	s.role = RoleIdle
+	s.dataDir = ""
 	s.activeFile = ""
+	s.webDirty.Store(false)
 	s.congID = 0
 	s.posIDs = nil
 	s.activePos = 0
@@ -839,6 +855,12 @@ func (s *Session) TickRetransmit() ActionResult {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.role == RoleBoard {
+		if s.webDirty.Swap(false) && s.board != nil {
+			return s.syncBoardAndBroadcastLocked("Sincronizado após alteração via Rede Local")
+		}
+		return s.okResultLocked(nil)
+	}
 	if s.role != RoleVoter || s.relay == nil || s.vote == nil || s.vote.resolved {
 		return s.okResultLocked(nil)
 	}
@@ -901,6 +923,7 @@ func (s *Session) BoardCloseRound() ActionResult {
 		bcast = append(bcast, res)
 	}
 	out := s.broadcastLocked(bcast, "")
+	s.broadcastWebIfRunning()
 	s.logLocked("Escrutínio #%d encerrado · RESULTADO assinado difundido · segredos RAM zerados=%v",
 		openRound.Numero, !s.board.HasRoundSecrets())
 	return s.okResultLocked(out)
@@ -958,6 +981,7 @@ func (s *Session) BoardOpenNextRound() ActionResult {
 		bcast = append(bcast, ced)
 	}
 	out := s.broadcastLocked(bcast, "")
+	s.broadcastWebIfRunning()
 	s.logLocked("Novo escrutínio aberto (round=%d, nº %d) · cédula=%dB",
 		r.ID, r.Numero, len(s.board.CedulaPacket()))
 	return s.okResultLocked(out)
@@ -1115,6 +1139,7 @@ func (s *Session) snapshotLocked() StateSnapshot {
 			snap.Paired = true
 			snap.SpikeTokens = append([]SpikeTokenInfo(nil), s.spikeTokens...)
 			snap.Board = s.buildBoardManagementLocked()
+			snap.Lan = s.lanSnapshotLocked()
 			snap.Stats.HasRoundSecrets = s.board.HasRoundSecrets()
 
 			if raw := s.board.AnuncioPacket(); len(raw) > 0 {
