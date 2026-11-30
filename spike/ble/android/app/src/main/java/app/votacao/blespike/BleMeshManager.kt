@@ -74,6 +74,12 @@ class BleMeshManager(
         private set
     var vectorCheck: VectorCheckResult? = null
         private set
+    var limitToOneDirectPeer: Boolean = false
+        set(value) {
+            field = value
+            enforcePeerCapIfNeeded()
+            onUpdate()
+        }
 
     private val radioLogs = ArrayDeque<String>()
 
@@ -557,7 +563,8 @@ class BleMeshManager(
                 val device = result.device ?: return@post
                 val addr = device.address ?: return@post
                 if (centralGatts.containsKey(addr)) return@post
-                if (centralGatts.size >= MAX_CENTRAL_PEERS) return@post
+                val cap = if (state.role == "board" && limitToOneDirectPeer) 1 else MAX_CENTRAL_PEERS
+                if (isAtDirectPeerCap() || centralGatts.size >= cap) return@post
 
                 val advName = result.scanRecord?.deviceName ?: device.name ?: "par-ble"
                 logRadio("Descoberto $advName ($addr) RSSI=${result.rssi} -> conectando...")
@@ -632,6 +639,10 @@ class BleMeshManager(
                 val addr = device.address
                 val enabled = value != null && value.contentEquals(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
                 if (enabled) {
+                    if (isAtDirectPeerCap() && !subscribedDevices.containsKey(addr)) {
+                        logRadio("Modo multi-hop (1 par): ignorando inscrição extra de $addr")
+                        return@post
+                    }
                     subscribedDevices[addr] = device
                     val mtu = peripheralMtus[addr] ?: 23
                     logRadio("Central inscrito em CHAR_RX: $addr (MTU=$mtu)")
@@ -818,8 +829,29 @@ class BleMeshManager(
         for (target in res.send) {
             enqueueOutbound(target.peerId, target.frames)
         }
+        enforcePeerCapIfNeeded()
         onUpdate()
         driveAutomationIfNeeded()
+    }
+
+    private fun isAtDirectPeerCap(): Boolean =
+        state.role == "board" && limitToOneDirectPeer && state.peers.isNotEmpty()
+
+    private fun enforcePeerCapIfNeeded() {
+        if (state.role != "board") return
+        if (isAtDirectPeerCap()) {
+            if (isScanning) {
+                stopScan()
+                logRadio("Modo multi-hop (1 par): scan pausado")
+            }
+            if (isAdvertising) {
+                stopAdvertising()
+                logRadio("Modo multi-hop (1 par): advertising pausado")
+            }
+        } else {
+            if (!isAdvertising) startAdvertising()
+            if (!isScanning) startScan()
+        }
     }
 
     private fun enqueueOutbound(peerId: String, frames: List<ByteArray>) {

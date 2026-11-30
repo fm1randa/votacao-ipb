@@ -471,6 +471,15 @@ func (s *Session) PeerConnected(peerID string, mtu int) ActionResult {
 			if syncRaw, err := s.relay.MakeSyncPacket(); err == nil {
 				packets = append(packets, syncRaw)
 			}
+			// Anuncia o último ANUNCIO_MESA assinado ao novo vizinho para que
+			// um delegado ainda não pareado (fora do alcance da Mesa) consiga
+			// descobrir a eleição e conferir o código via este relay (multi-hop).
+			if anRaw := s.relay.AnuncioRaw(); len(anRaw) > 2 {
+				if anRaw[2] > 1 {
+					anRaw[2]--
+				}
+				packets = append(packets, anRaw)
+			}
 		}
 	}
 

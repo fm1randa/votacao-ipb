@@ -816,6 +816,16 @@ class MainActivity : AppCompatActivity() {
         col.addView(peersCard)
 
         if (st.role == "board") {
+            val mhCard = makeCard()
+            mhCard.addView(makeCardTitle("Teste multi-hop (1 conexão direta)"))
+            mhCard.addView(makeSubtext("Quando ativado, após o 1º celular conectar, a Mesa pausa scan/advertising para forçar o 3º celular a passar pelo 2º."))
+            mhCard.addView(makeSecondaryButton(
+                if (ble.limitToOneDirectPeer) "Desativar limite de 1 conexão (ATIVO)" else "Limitar Mesa a 1 conexão"
+            ) {
+                ble.limitToOneDirectPeer = !ble.limitToOneDirectPeer
+            })
+            col.addView(mhCard)
+
             val qrCard = makeCard()
             qrCard.addView(makeCardTitle("Fallback QR de voto (V1:...)"))
             val qrInput = EditText(this).apply { hint = "V1:..."; textSize = 12f }

@@ -24,6 +24,9 @@ final class BleMeshController {
     private(set) var lastError: String?
     private(set) var vectorCheck: VectorCheckResult?
     private(set) var radioLogs: [String] = []
+    var limitToOneDirectPeer: Bool = false {
+        didSet { enforcePeerCapIfNeeded() }
+    }
 
     private var bridge: CoreBluetoothBridge?
     private var centralManager: CBCentralManager?
@@ -414,7 +417,39 @@ final class BleMeshController {
                 enqueueOutbound(peerID: target.peerID, framesBase64: target.frames)
             }
         }
+        enforcePeerCapIfNeeded()
         driveAutomationIfNeeded()
+    }
+
+    private func isAtDirectPeerCap() -> Bool {
+        state.role == "board" && limitToOneDirectPeer && !state.peers.isEmpty
+    }
+
+    private func enforcePeerCapIfNeeded() {
+        guard state.role == "board" else { return }
+        if isAtDirectPeerCap() {
+            if isScanning {
+                centralManager?.stopScan()
+                isScanning = false
+                logRadio("Modo multi-hop (1 par): scan pausado")
+            }
+            if isAdvertising {
+                peripheralManager?.stopAdvertising()
+                isAdvertising = false
+                logRadio("Modo multi-hop (1 par): advertising pausado")
+            }
+        } else {
+            if let cm = centralManager, cm.state == .poweredOn, !isScanning {
+                cm.scanForPeripherals(
+                    withServices: [Self.serviceUUID],
+                    options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
+                )
+                isScanning = true
+            }
+            if let pm = peripheralManager, pm.state == .poweredOn, serviceAdded, !isAdvertising {
+                startAdvertisingOn(pm)
+            }
+        }
     }
 
     private func enqueueOutbound(peerID: String, framesBase64: [String]) {
@@ -497,7 +532,8 @@ final class BleMeshController {
     ) {
         let uuid = peripheral.identifier
         guard retainedPeripherals[uuid] == nil else { return }
-        guard retainedPeripherals.count < Self.maxCentralConnections else { return }
+        let cap = (state.role == "board" && limitToOneDirectPeer) ? 1 : Self.maxCentralConnections
+        guard !isAtDirectPeerCap(), retainedPeripherals.count < cap else { return }
 
         let advName = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name ?? "sem-nome"
         logRadio("Descoberto \(advName) (\(uuid.uuidString.prefix(8))) RSSI=\(rssi)")
@@ -674,6 +710,10 @@ final class BleMeshController {
     fileprivate func handleDidSubscribe(_ central: CBCentral, characteristic: CBCharacteristic) {
         guard characteristic.uuid == Self.charRXUUID else { return }
         let uuid = central.identifier
+        if isAtDirectPeerCap(), subscribedCentrals[uuid] == nil {
+            logRadio("Modo multi-hop (1 par): ignorando inscrição extra de \(uuid.uuidString.prefix(8))")
+            return
+        }
         subscribedCentrals[uuid] = central
         let mtu = max(23, min(517, central.maximumUpdateValueLength + 3))
         logRadio("Central inscrito (Peripheral): \(uuid.uuidString.prefix(8)) MTU=\(mtu)")

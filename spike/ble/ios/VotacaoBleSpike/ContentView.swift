@@ -804,6 +804,16 @@ struct ContentView: View {
                     }
 
                     if controller.state.role == "board" {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Toggle("Limitar Mesa a 1 conexão (testar multi-hop)", isOn: $controller.limitToOneDirectPeer)
+                                .font(.subheadline.bold())
+                            Text("Ao conectar o 1º celular (ponte), a Mesa pausa scan e advertising para forçar o 3º celular a passar pelo 2º.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(12)
+                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Fallback QR de voto (V1:...)").font(.headline)
                             HStack {

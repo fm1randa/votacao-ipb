@@ -354,6 +354,14 @@ func (n *RelayNode) RespondToSync(peer PedidoSync) [][]byte {
 // Anuncio devolve o último ANUNCIO_MESA validado.
 func (n *RelayNode) Anuncio() (AnuncioMesa, bool) { return n.anuncio, n.hasAnuncio }
 
+// AnuncioRaw devolve os bytes originais do último ANUNCIO_MESA validado (ou nil).
+func (n *RelayNode) AnuncioRaw() []byte {
+	if !n.hasAnuncio || len(n.anuncioRaw) == 0 {
+		return nil
+	}
+	return append([]byte(nil), n.anuncioRaw...)
+}
+
 // CedulaAtual devolve a última CEDULA validada.
 func (n *RelayNode) CedulaAtual() (Cedula, bool) { return n.cedula, n.hasCedula }
 

@@ -201,6 +201,65 @@ func TestRetransmissaoIdempotente(t *testing.T) {
 	}
 }
 
+func TestMultiHop_DelegadoTardioDescobreViaRelay(t *testing.T) {
+	mesa := NewSession()
+	relay := NewSession()
+	delegado := NewSession()
+	defer mesa.Stop()
+	defer relay.Stop()
+	defer delegado.Stop()
+
+	resMesa := mesa.StartBoard(t.TempDir())
+	if !resMesa.OK {
+		t.Fatalf("StartBoard falhou: %s", resMesa.Error)
+	}
+	// Primeiro apenas Mesa A <-> Relay B se conectam e sincronizam.
+	relay.StartVoter("")
+	nodesAB := map[string]*Session{"mesa": mesa, "relay": relay}
+	var qAB []queuedFrame
+	qAB = append(qAB, toQueue("mesa", mesa.PeerConnected("relay", 185).Send)...)
+	qAB = append(qAB, toQueue("relay", relay.PeerConnected("mesa", 185).Send)...)
+	entregaEmMalha(t, nodesAB, qAB)
+
+	if confB := relay.ConfirmPairing(); !confB.OK {
+		t.Fatalf("ConfirmPairing(B) falhou: %s", confB.Error)
+	} else {
+		entregaEmMalha(t, nodesAB, toQueue("relay", confB.Send))
+	}
+
+	// Só DEPOIS o Delegado C entra, conectado EXCLUSIVAMENTE ao Relay B (nunca vê A!).
+	delegado.StartVoter("")
+	nodesABC := map[string]*Session{"mesa": mesa, "relay": relay, "delegado": delegado}
+	var qBC []queuedFrame
+	qBC = append(qBC, toQueue("relay", relay.PeerConnected("delegado", 185).Send)...)
+	qBC = append(qBC, toQueue("delegado", delegado.PeerConnected("relay", 185).Send)...)
+	entregaEmMalha(t, nodesABC, qBC)
+
+	if stC := delegado.State(); stC.PendingPairing == nil || stC.PendingPairing.SAS != resMesa.State.SAS {
+		t.Fatalf("delegado tardio C deveria descobrir Mesa via Relay B: %+v", stC.PendingPairing)
+	}
+	confC := delegado.ConfirmPairing()
+	if !confC.OK {
+		t.Fatalf("ConfirmPairing(C) falhou: %s", confC.Error)
+	}
+	entregaEmMalha(t, nodesABC, toQueue("delegado", confC.Send))
+
+	stC := delegado.State()
+	if stC.Cedula == nil || len(stC.Cedula.Votaveis) != 20 {
+		t.Fatalf("delegado C não recebeu cédula via B: %+v", stC.Cedula)
+	}
+
+	vRes := delegado.CastVote(resMesa.State.SpikeTokens[0].Token, bleproto.VoteCandidato, stC.Cedula.Votaveis[0].ElectorID)
+	entregaEmMalha(t, nodesABC, toQueue("delegado", vRes.Send))
+
+	if tr := delegado.State().VoteTracker; tr == nil || tr.Pending || tr.StatusText != "ACEITO" {
+		t.Fatalf("delegado C esperava ACEITO via Relay B, veio %+v", tr)
+	}
+	if relay.State().Stats.PacketsRelayed == 0 {
+		t.Fatal("esperava PacketsRelayed > 0 no Relay B")
+	}
+}
+
 func TestVetoresEmbutidosBatemComTestdata(t *testing.T) {
 	disk, err := os.ReadFile(filepath.Join("..", "bleproto", "testdata", "vectors_v1.json"))
 	if err != nil {
