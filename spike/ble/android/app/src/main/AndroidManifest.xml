@@ -18,7 +18,7 @@
 
     <application
         android:allowBackup="false"
-        android:label="Votação BLE"
+        android:label="Votação IPB"
         android:supportsRtl="true"
         android:theme="@style/Theme.AppCompat.Light.NoActionBar">
 

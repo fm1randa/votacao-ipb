@@ -1,6 +1,7 @@
 package app.votacao.blespike
 
 import android.Manifest
+import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -13,19 +14,18 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.text.Editable
+import android.text.InputFilter
 import android.text.InputType
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
-import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.RadioButton
-import android.widget.RadioGroup
 import android.widget.ScrollView
-import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
@@ -36,30 +36,39 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 
 /**
- * UI enxuta em português para o spike físico BLE (Android 11 ↔ iOS 27).
- * Permite operar o mesmo APK como Mesa (Autoridade SQLite) ou Delegado/Relay.
+ * Interface simples e amigável para pessoas leigas, alinhada à identidade
+ * visual da IPB (ADR-0004) e ao vocabulário do GTSI (GLOSSARY.md).
+ * Diagnóstico BLE/Relay/Logs fica recolhido em "Detalhes técnicos".
  */
 class MainActivity : AppCompatActivity() {
     companion object {
         private const val REQ_BLE_PERMS = 42
-        private val VERDE_IPB = Color.parseColor("#005941")
-        private val VERDE_ESCURO = Color.parseColor("#004230")
-        private val FUNDO_CARTAO = Color.parseColor("#F3F6F5")
+        private val VERDE_IPB = Color.parseColor("#0D5131")
+        private val VERDE_SUAVE = Color.parseColor("#E8F3ED")
+        private val FUNDO_PAGINA = Color.parseColor("#F4F7F5")
         private val BORDA = Color.parseColor("#D5DFDC")
+        private val TEXTO_SEC = Color.parseColor("#5C6B64")
     }
 
     private lateinit var ble: BleMeshManager
     private lateinit var rootContainer: LinearLayout
 
-    private var activeTab = 0 // 0 = Operação, 1 = Malha & Logs
     private var pendingAction: (() -> Unit)? = null
+    private var showingTechDetails = false
 
-    // Estado local dos inputs para sobreviver a re-renders sem perder digitação
-    private var savedPairingUri = ""
+    // Estado da jornada simples do Delegado
     private var savedToken = ""
-    private var savedVoteKind = 1
-    private var savedVoteeIndex = 0
-    private var savedQrIngest = ""
+    private var tokenDraft = ""
+    private var searchQuery = ""
+    private var selectedKind = 0 // 0=nada, 1=candidato, 2=branco, 3=nulo
+    private var selectedVoteeId = 0L
+    private var selectedLabel = ""
+    private var selectedSubLabel = ""
+    private var confirmingVote = false
+
+    // Controle para não derrubar o teclado enquanto o usuário digita token/busca
+    private var isTypingInput = false
+    private var pendingDeferredRender = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -67,11 +76,11 @@ class MainActivity : AppCompatActivity() {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
         }
-        ble = BleMeshManager(this) { render() }
+        ble = BleMeshManager(this) { onBleStateChanged() }
 
         rootContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(FUNDO_PAGINA)
         }
         setContentView(rootContainer)
         render()
@@ -82,6 +91,19 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleAutomationIntent(intent)
+    }
+
+    override fun onDestroy() {
+        ble.stop()
+        super.onDestroy()
+    }
+
+    private fun onBleStateChanged() {
+        if (isTypingInput) {
+            pendingDeferredRender = true
+            return
+        }
+        render()
     }
 
     private fun handleAutomationIntent(intent: Intent?) {
@@ -108,11 +130,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    override fun onDestroy() {
-        ble.stop()
-        super.onDestroy()
-    }
-
     private fun requiredPermissions(): Array<String> =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             arrayOf(
@@ -121,7 +138,6 @@ class MainActivity : AppCompatActivity() {
                 Manifest.permission.BLUETOOTH_ADVERTISE,
             )
         } else {
-            // Android 11 (API 30) exige ACCESS_FINE_LOCATION para scan BLE
             arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
         }
 
@@ -148,16 +164,41 @@ class MainActivity : AppCompatActivity() {
             if (hasAllPermissions()) {
                 pendingAction?.invoke()
             } else {
-                toast("Permissões Bluetooth/Localização são obrigatórias para o spike BLE.")
+                toast("Permita o acesso ao Bluetooth e à Localização para participar da votação.")
             }
             pendingAction = null
             render()
         }
     }
 
-    // --- Renderização reativa ---
+    private fun exitSession() {
+        ble.stop()
+        savedToken = ""
+        tokenDraft = ""
+        searchQuery = ""
+        selectedKind = 0
+        selectedVoteeId = 0L
+        selectedLabel = ""
+        selectedSubLabel = ""
+        confirmingVote = false
+        showingTechDetails = false
+        isTypingInput = false
+        render()
+    }
+
+    private fun confirmExitDialog() {
+        AlertDialog.Builder(this)
+            .setTitle("Sair da eleição?")
+            .setMessage("Para entrar de novo e votar nos próximos escrutínios, você vai precisar digitar o seu token outra vez.")
+            .setPositiveButton("Sim, sair") { _, _ -> exitSession() }
+            .setNegativeButton("Continuar na eleição", null)
+            .show()
+    }
+
+    // --- Renderização ---
 
     private fun render() {
+        pendingDeferredRender = false
         val st = ble.state
         if (st.role == "idle") {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -166,213 +207,486 @@ class MainActivity : AppCompatActivity() {
         }
 
         rootContainer.removeAllViews()
-        rootContainer.addView(buildTopBar(st))
-
-        if (st.role == "idle") {
-            rootContainer.addView(wrapScroll(buildIdleView()))
-        } else {
-            rootContainer.addView(buildTabBar(st))
-            val content = when {
-                activeTab == 1 -> buildMeshLogsView(st)
-                st.role == "board" -> buildBoardView(st)
-                else -> buildVoterView(st)
-            }
-            rootContainer.addView(wrapScroll(content))
+        val body = when {
+            showingTechDetails -> buildTechDetailsView(st)
+            st.role == "idle" -> buildIdleView()
+            st.role == "board" -> buildBoardView(st)
+            else -> buildVoterView(st)
         }
+        rootContainer.addView(wrapScroll(body))
     }
 
-    private fun buildTopBar(st: StateSnapshot): View {
-        val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(VERDE_ESCURO)
-            setPadding(dp(16), dp(36), dp(16), dp(12))
+    // --- Cabeçalho com logo IPB ---
+
+    private fun addBrandHeader(col: LinearLayout, eyebrow: String?, title: String) {
+        val logo = ImageView(this).apply {
+            setImageResource(R.drawable.logo_ipb)
+            adjustViewBounds = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                dp(52),
+            ).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                setMargins(0, dp(18), 0, dp(10))
+            }
+        }
+        col.addView(logo)
+
+        if (!eyebrow.isNullOrBlank()) {
+            col.addView(TextView(this).apply {
+                text = eyebrow.uppercase()
+                textSize = 11f
+                setTextColor(TEXTO_SEC)
+                setTypeface(null, Typeface.BOLD)
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(0, 0, 0, dp(2))
+            })
         }
 
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val title = TextView(this).apply {
-            text = if (st.role == "idle") {
-                "Votação IPB · BLE Spike"
-            } else {
-                val papel = if (st.role == "board") "MESA" else "DELEGADO / RELAY"
-                val sasTxt = if (st.sas.isNotEmpty()) " · SAS ${st.sas}" else ""
-                "$papel$sasTxt"
-            }
-            setTextColor(Color.WHITE)
-            textSize = 17f
+        col.addView(TextView(this).apply {
+            text = title
+            textSize = 24f
+            setTextColor(VERDE_IPB)
             setTypeface(null, Typeface.BOLD)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        row.addView(title)
-
-        if (st.role != "idle") {
-            val stopBtn = Button(this).apply {
-                text = "Parar"
-                setTextColor(Color.WHITE)
-                setBackgroundColor(Color.parseColor("#B71C1C"))
-                setPadding(dp(12), dp(4), dp(12), dp(4))
-                setOnClickListener { ble.stop() }
-            }
-            row.addView(stopBtn)
-        }
-        bar.addView(row)
-
-        if (st.role != "idle") {
-            val sub = TextView(this).apply {
-                val scanTxt = if (ble.isScanning) "scan ON" else "scan OFF"
-                val advTxt = if (ble.isAdvertising) "adv ON" else "adv OFF"
-                text = "Pares: ${st.peers.size} · $scanTxt · $advTxt · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
-                setTextColor(Color.parseColor("#D8F3EA"))
-                textSize = 12f
-                setPadding(0, dp(4), 0, 0)
-            }
-            bar.addView(sub)
-        }
-        return bar
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(0, 0, 0, dp(12))
+        })
     }
-
-    private fun buildTabBar(st: StateSnapshot): View {
-        val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(12), dp(8), dp(12), dp(4))
-        }
-        val opLabel = if (st.role == "board") "Mesa" else "Delegado / Relay"
-        val tab0 = makeTabButton(opLabel, activeTab == 0) { activeTab = 0; render() }
-        val tab1 = makeTabButton("Malha & Logs (${st.peers.size})", activeTab == 1) { activeTab = 1; render() }
-        bar.addView(tab0)
-        bar.addView(tab1)
-        return bar
-    }
-
-    private fun makeTabButton(label: String, selected: Boolean, onClick: () -> Unit): Button =
-        Button(this).apply {
-            text = label
-            textSize = 13f
-            setTextColor(if (selected) Color.WHITE else VERDE_ESCURO)
-            setBackgroundColor(if (selected) VERDE_IPB else FUNDO_CARTAO)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(dp(4), 0, dp(4), 0)
-            }
-            setOnClickListener { onClick() }
-        }
 
     // --- Tela inicial ---
 
     private fun buildIdleView(): LinearLayout {
         val col = makeColumn()
+        addBrandHeader(col, null, "Votação IPB")
 
-        col.addView(makeTitle("Spike Fase 2 — BLE Mesh (v1)"))
-        col.addView(makeSubtext("Teste físico Android 11 ↔ iOS 27 100% offline sobre o motor Go único (SQLite + X25519 + Ed25519)."))
+        col.addView(TextView(this).apply {
+            text = "Votação por escrutínio secreto,\nsem precisar de internet."
+            textSize = 15f
+            setTextColor(TEXTO_SEC)
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(0, 0, 0, dp(16))
+        })
 
         if (!ble.isBluetoothEnabled()) {
-            col.addView(makeWarningBanner("Bluetooth está desligado. Ligue o Bluetooth nas configurações."))
+            col.addView(makeNoticeCard("Ligue o Bluetooth do celular para participar da votação."))
         }
         if (!ble.isLocationEnabledForScan()) {
-            val box = makeCard()
-            box.addView(makeWarningBanner("Android 11 exige a Localização (GPS) ligada para o scan BLE descobrir o iPhone!"))
-            box.addView(makeSecondaryButton("Abrir configurações de Localização") {
+            val aviso = makeNoticeCard("Ative a Localização do celular para encontrar a eleição por perto.")
+            aviso.addView(makeSecondaryButton("Ativar Localização") {
                 startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
             })
-            col.addView(box)
+            col.addView(aviso)
         }
 
-        col.addView(makePrimaryButton("Iniciar como Mesa (Autoridade)") {
+        val card = makeCard()
+        card.addView(makePrimaryButton("Entrar para votar") {
+            ensurePermissionsThen { ble.startVoter("") }
+        })
+        card.addView(makeSecondaryButton("Abrir eleição (Mesa)") {
             ensurePermissionsThen { ble.startBoard() }
         })
-
-        val uriInput = EditText(this).apply {
-            hint = "URI de pareamento (opcional — vazio = descoberta SAS)"
-            setText(savedPairingUri)
-            textSize = 13f
-        }
-        col.addView(uriInput)
-
-        col.addView(makeSecondaryButton("Iniciar como Delegado / Relay") {
-            savedPairingUri = uriInput.text.toString().trim()
-            ensurePermissionsThen { ble.startVoter(savedPairingUri) }
-        })
-
-        col.addView(makeSecondaryButton("Executar autoteste vectors_v1.json") {
-            ble.runVectorCheck()
-        })
-
-        ble.vectorCheck?.let { vc ->
-            val card = makeCard()
-            card.addView(TextView(this).apply {
-                text = if (vc.ok) "Vetores v1: TODOS APROVADOS" else "Falha: ${vc.error}"
-                setTextColor(if (vc.ok) VERDE_IPB else Color.RED)
-                setTypeface(null, Typeface.BOLD)
-            })
-            for (c in vc.checks) {
-                card.addView(makeSubtext("• $c"))
-            }
-            col.addView(card)
-        }
+        col.addView(card)
 
         if (ble.lastError.isNotEmpty()) {
             col.addView(makeErrorText(ble.lastError))
         }
+
+        col.addView(makeFooterLink("Detalhes técnicos") {
+            showingTechDetails = true
+            render()
+        })
         return col
     }
 
-    // --- Visão Mesa ---
+    // --- Fluxo do Delegado ---
+
+    private fun buildVoterView(st: StateSnapshot): LinearLayout {
+        val col = makeColumn()
+        val entidade = st.anuncio?.entidadeNome
+        addBrandHeader(col, entidade, if (entidade != null) "Área do Delegado" else "Entrar na eleição")
+
+        if (!st.paired) {
+            val pending = st.pendingPairing
+            val card = makeCard()
+            if (pending != null) {
+                card.addView(centeredText(pending.entidadeNome, 18f, Color.BLACK, bold = true))
+                card.addView(centeredText("Confira com a Mesa o código da eleição:", 14f, TEXTO_SEC, bold = false))
+                card.addView(makeCodeBadge(pending.sas))
+                card.addView(makePrimaryButton("Entrar na eleição") { ble.confirmPairing() })
+            } else {
+                card.addView(centeredText("Procurando a eleição por perto…", 17f, VERDE_IPB, bold = true))
+                card.addView(centeredText("Mantenha o Bluetooth ligado e aguarde alguns segundos.", 14f, TEXTO_SEC, bold = false))
+                if (!ble.isLocationEnabledForScan()) {
+                    card.addView(makeSecondaryButton("Ativar Localização") {
+                        startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                    })
+                }
+            }
+            col.addView(card)
+        } else if (savedToken.isEmpty()) {
+            col.addView(buildTokenEntryCard())
+        } else {
+            val an = st.anuncio
+            val ced = st.cedula
+            val tr = st.voteTracker
+            val votouNesteEscrutinio = tr != null && an != null && tr.roundId == an.roundId
+
+            if (an != null && an.electionStatus == 1) {
+                when {
+                    tr != null && votouNesteEscrutinio ->
+                        col.addView(buildVoteStatusCard(tr, an.cargoNome, an.escrutinioNum))
+                    ced != null && confirmingVote && selectedKind != 0 ->
+                        col.addView(buildConfirmVoteCard(an.cargoNome, an.escrutinioNum))
+                    ced != null ->
+                        col.addView(buildBallotCard(ced, an.escrutinioNum))
+                    else -> {
+                        val card = makeCard()
+                        card.addView(centeredText("Carregando lista de nomes…", 15f, TEXTO_SEC, bold = false))
+                        col.addView(card)
+                    }
+                }
+            } else {
+                val card = makeCard()
+                card.addView(makeCardTitle("Nenhuma votação aberta no momento."))
+                card.addView(makeSubtext("Aguarde a Mesa abrir o próximo escrutínio."))
+                col.addView(card)
+            }
+
+            st.resultado?.let { col.addView(buildResultadoCard(it)) }
+        }
+
+        col.addView(makeFooterRow(
+            leftLabel = "Sair",
+            onLeft = { confirmExitDialog() },
+            rightLabel = "Detalhes técnicos",
+            onRight = { showingTechDetails = true; render() },
+        ))
+        return col
+    }
+
+    private fun buildTokenEntryCard(): LinearLayout {
+        val card = makeCard()
+        card.addView(centeredText("Digite o seu token", 18f, Color.BLACK, bold = true))
+        card.addView(centeredText("Use o código de 4 caracteres entregue no credenciamento.", 14f, TEXTO_SEC, bold = false))
+
+        lateinit var continueBtn: Button
+        val input = EditText(this).apply {
+            hint = "Ex.: K7M9"
+            setText(tokenDraft)
+            gravity = Gravity.CENTER
+            textSize = 26f
+            typeface = Typeface.MONOSPACE
+            setTypeface(typeface, Typeface.BOLD)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            filters = arrayOf(InputFilter.AllCaps(), InputFilter.LengthFilter(4))
+            setPadding(dp(12), dp(14), dp(12), dp(14))
+            background = roundedBox(FUNDO_PAGINA, Color.TRANSPARENT)
+            setOnFocusChangeListener { _, hasFocus ->
+                isTypingInput = hasFocus
+                if (!hasFocus && pendingDeferredRender) render()
+            }
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    tokenDraft = (s?.toString() ?: "").trim().uppercase()
+                    continueBtn.isEnabled = tokenDraft.length == 4
+                    continueBtn.alpha = if (continueBtn.isEnabled) 1f else 0.45f
+                }
+            })
+        }
+        card.addView(input, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { setMargins(0, dp(10), 0, dp(12)) })
+
+        continueBtn = makePrimaryButton("Continuar") {
+            val tok = input.text.toString().trim().uppercase()
+            if (tok.length == 4) {
+                isTypingInput = false
+                savedToken = tok
+                render()
+            }
+        }.apply {
+            isEnabled = tokenDraft.length == 4
+            alpha = if (isEnabled) 1f else 0.45f
+        }
+        card.addView(continueBtn)
+        return card
+    }
+
+    private fun buildBallotCard(ced: CedulaSnapshot, escrutinio: Int): LinearLayout {
+        val card = makeCard()
+
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val titles = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        titles.addView(TextView(this).apply {
+            text = "ESCRUTÍNIO $escrutinio"
+            textSize = 11f
+            setTextColor(TEXTO_SEC)
+            setTypeface(null, Typeface.BOLD)
+        })
+        titles.addView(TextView(this).apply {
+            text = ced.cargoNome
+            textSize = 22f
+            setTextColor(VERDE_IPB)
+            setTypeface(null, Typeface.BOLD)
+        })
+        headerRow.addView(titles)
+        headerRow.addView(makePill("● Aberta", VERDE_SUAVE, VERDE_IPB))
+        card.addView(headerRow)
+
+        val optionsList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        lateinit var voteBtn: Button
+
+        fun rebuildOptions(query: String) {
+            optionsList.removeAllViews()
+            val q = query.trim().lowercase()
+            val filtered = ced.votaveis.filter {
+                q.isEmpty() || it.nome.lowercase().contains(q) || it.unidade.lowercase().contains(q)
+            }
+            for (v in filtered) {
+                val chosen = selectedKind == 1 && selectedVoteeId == v.electorId
+                optionsList.addView(makeOptionRow(v.nome, v.unidade, chosen) {
+                    isTypingInput = false
+                    selectedKind = 1
+                    selectedVoteeId = v.electorId
+                    selectedLabel = v.nome
+                    selectedSubLabel = v.unidade
+                    rebuildOptions(searchQuery)
+                    voteBtn.isEnabled = true
+                    voteBtn.alpha = 1f
+                })
+            }
+            optionsList.addView(makeOptionRow("Voto em branco", "", selectedKind == 2) {
+                isTypingInput = false
+                selectedKind = 2
+                selectedVoteeId = 0L
+                selectedLabel = "Voto em branco"
+                selectedSubLabel = ""
+                rebuildOptions(searchQuery)
+                voteBtn.isEnabled = true
+                voteBtn.alpha = 1f
+            })
+            optionsList.addView(makeOptionRow("Anular voto", "", selectedKind == 3) {
+                isTypingInput = false
+                selectedKind = 3
+                selectedVoteeId = 0L
+                selectedLabel = "Anular voto"
+                selectedSubLabel = ""
+                rebuildOptions(searchQuery)
+                voteBtn.isEnabled = true
+                voteBtn.alpha = 1f
+            })
+        }
+
+        val searchBox = EditText(this).apply {
+            hint = "Buscar nome…"
+            setText(searchQuery)
+            textSize = 15f
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = roundedBox(FUNDO_PAGINA, Color.TRANSPARENT)
+            setOnFocusChangeListener { _, hasFocus ->
+                isTypingInput = hasFocus
+                if (!hasFocus && pendingDeferredRender) render()
+            }
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    searchQuery = s?.toString() ?: ""
+                    rebuildOptions(searchQuery)
+                }
+            })
+        }
+        card.addView(searchBox, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { setMargins(0, dp(12), 0, dp(10)) })
+
+        card.addView(optionsList)
+
+        voteBtn = makePrimaryButton("Votar") {
+            isTypingInput = false
+            confirmingVote = true
+            render()
+        }.apply {
+            isEnabled = selectedKind != 0
+            alpha = if (isEnabled) 1f else 0.45f
+        }
+        rebuildOptions(searchQuery)
+        card.addView(voteBtn)
+        return card
+    }
+
+    private fun makeOptionRow(title: String, subtitle: String, selected: Boolean, onClick: () -> Unit): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            background = roundedBox(
+                if (selected) VERDE_SUAVE else FUNDO_PAGINA,
+                if (selected) VERDE_IPB else Color.TRANSPARENT,
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { setMargins(0, dp(4), 0, dp(4)) }
+            setOnClickListener { onClick() }
+        }
+        row.addView(TextView(this).apply {
+            text = if (selected) "●" else "○"
+            textSize = 18f
+            setTextColor(if (selected) VERDE_IPB else TEXTO_SEC)
+            setPadding(0, 0, dp(12), 0)
+        })
+        val texts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        texts.addView(TextView(this).apply {
+            text = title
+            textSize = 16f
+            setTextColor(Color.BLACK)
+            if (selected) setTypeface(null, Typeface.BOLD)
+        })
+        if (subtitle.isNotEmpty()) {
+            texts.addView(TextView(this).apply {
+                text = subtitle
+                textSize = 12f
+                setTextColor(TEXTO_SEC)
+            })
+        }
+        row.addView(texts)
+        return row
+    }
+
+    private fun buildConfirmVoteCard(cargo: String, escrutinio: Int): LinearLayout {
+        val card = makeCard()
+        card.addView(centeredText("CONFIRA ANTES DE CONFIRMAR", 12f, TEXTO_SEC, bold = true))
+        card.addView(centeredText("$cargo · ${escrutinio}º escrutínio", 14f, TEXTO_SEC, bold = false))
+        card.addView(centeredText("Você está votando em", 14f, TEXTO_SEC, bold = false).apply {
+            setPadding(0, dp(10), 0, dp(2))
+        })
+        card.addView(centeredText(selectedLabel, 24f, VERDE_IPB, bold = true))
+        if (selectedSubLabel.isNotEmpty()) {
+            card.addView(centeredText(selectedSubLabel, 14f, TEXTO_SEC, bold = false))
+        }
+        card.addView(makePrimaryButton("Confirmar voto") {
+            confirmingVote = false
+            ble.castVote(savedToken, selectedKind, selectedVoteeId.toInt())
+        })
+        card.addView(makeSecondaryButton("Voltar e mudar") {
+            confirmingVote = false
+            render()
+        })
+        return card
+    }
+
+    private fun buildVoteStatusCard(tr: VoteTrackerSnapshot, cargo: String, escrutinio: Int): LinearLayout {
+        val card = makeCard()
+        when {
+            tr.pending -> {
+                card.addView(centeredText("Enviando seu voto com sigilo…", 18f, VERDE_IPB, bold = true))
+                card.addView(centeredText("Não feche o aplicativo até aparecer a confirmação.", 14f, TEXTO_SEC, bold = false))
+            }
+            tr.statusCode == 0 -> {
+                card.addView(centeredText("✓", 42f, VERDE_IPB, bold = true))
+                card.addView(centeredText("Você já votou! Obrigado.", 20f, VERDE_IPB, bold = true))
+                card.addView(centeredText("$cargo · ${escrutinio}º escrutínio", 14f, TEXTO_SEC, bold = false))
+                card.addView(centeredText("Seu voto foi registrado em sigilo. Aguarde a Mesa anunciar o resultado ou abrir o próximo cargo.", 13f, TEXTO_SEC, bold = false))
+            }
+            else -> {
+                card.addView(centeredText(humanReceiptMessage(tr.statusCode), 16f, Color.parseColor("#B45309"), bold = true))
+                if (tr.statusCode == 1) {
+                    card.addView(makePrimaryButton("Trocar token") {
+                        savedToken = ""
+                        tokenDraft = ""
+                        selectedKind = 0
+                        render()
+                    })
+                }
+            }
+        }
+        return card
+    }
+
+    // --- Fluxo da Mesa ---
 
     private fun buildBoardView(st: StateSnapshot): LinearLayout {
         val col = makeColumn()
-        if (ble.lastError.isNotEmpty()) col.addView(makeErrorText(ble.lastError))
+        addBrandHeader(col, st.anuncio?.entidadeNome ?: "Eleição", "Mesa da Eleição")
+
+        if (st.sas.isNotEmpty()) {
+            val codeCard = makeCard()
+            codeCard.addView(centeredText("Código da eleição (informe aos delegados)", 14f, TEXTO_SEC, bold = false))
+            codeCard.addView(makeCodeBadge(st.sas))
+            col.addView(codeCard)
+        }
 
         st.anuncio?.let { an ->
             val card = makeCard()
-            card.addView(makeTitle(an.entidadeNome))
-            card.addView(makeSubtext("${an.cargoNome} · ${an.escrutinioNum}º escrutínio · ${an.statusLabel} (v${an.stateVer})"))
-            card.addView(TextView(this).apply {
-                text = "${an.votaramCount} / ${an.presentesCount} votaram"
+            val headerRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val left = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            left.addView(TextView(this).apply {
+                text = "ESCRUTÍNIO ${an.escrutinioNum}"
+                textSize = 11f
+                setTextColor(TEXTO_SEC)
+                setTypeface(null, Typeface.BOLD)
+            })
+            left.addView(TextView(this).apply {
+                text = an.cargoNome
                 textSize = 22f
                 setTextColor(VERDE_IPB)
                 setTypeface(null, Typeface.BOLD)
-                setPadding(0, dp(6), 0, dp(4))
             })
+            headerRow.addView(left)
+            headerRow.addView(
+                makePill(
+                    if (an.electionStatus == 1) "● Aberta" else "Encerrada",
+                    if (an.electionStatus == 1) VERDE_SUAVE else FUNDO_PAGINA,
+                    if (an.electionStatus == 1) VERDE_IPB else TEXTO_SEC,
+                )
+            )
+            card.addView(headerRow)
+
+            card.addView(TextView(this).apply {
+                text = "${an.votaramCount} de ${an.presentesCount} votaram"
+                textSize = 20f
+                setTextColor(Color.BLACK)
+                setTypeface(null, Typeface.BOLD)
+                setPadding(0, dp(10), 0, dp(4))
+            })
+
             if (an.electionStatus == 1) {
-                card.addView(makeSubtext("ADR-0001: sem placar parcial enquanto o escrutínio estiver aberto."))
+                card.addView(makeSubtext("Por sigilo do escrutínio, o placar só aparece após encerrar."))
+                card.addView(makePrimaryButton("Encerrar votação e apurar") { ble.boardCloseRound() })
+            } else {
+                card.addView(makePrimaryButton("Abrir próximo escrutínio") { ble.boardOpenNextRound() })
             }
             col.addView(card)
-
-            if (an.electionStatus == 1) {
-                col.addView(makePrimaryButton("Encerrar escrutínio (publicar resultado)") {
-                    ble.boardCloseRound()
-                })
-            } else {
-                col.addView(makePrimaryButton("Abrir próximo escrutínio") {
-                    ble.boardOpenNextRound()
-                })
-            }
         }
-
-        if (st.pairingUri.isNotEmpty()) {
-            col.addView(makeSecondaryButton("Copiar URI de pareamento") {
-                copyText("URI BLE", st.pairingUri)
-            })
-        }
-
-        col.addView(TextView(this).apply {
-            val active = st.stats.hasRoundSecrets
-            text = if (active) {
-                "Segredos voláteis em RAM ativos (escrutínio aberto)"
-            } else {
-                "Segredos em RAM zerados (ADR-0013)"
-            }
-            setTextColor(if (active) Color.parseColor("#E65100") else VERDE_IPB)
-            textSize = 12f
-            setPadding(0, dp(4), 0, dp(4))
-        })
 
         st.resultado?.let { col.addView(buildResultadoCard(it)) }
 
         if (st.spikeTokens.isNotEmpty()) {
             val card = makeCard()
-            card.addView(makeTitle("Tokens de teste (digite no outro celular)"))
+            card.addView(makeCardTitle("Tokens de credenciamento"))
+            card.addView(makeSubtext("Entregue um código diferente para cada celular testar o voto:"))
             for (t in st.spikeTokens) {
                 val row = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
@@ -380,14 +694,26 @@ class MainActivity : AppCompatActivity() {
                     setPadding(0, dp(4), 0, dp(4))
                 }
                 row.addView(TextView(this).apply {
-                    text = "${t.token}  ${t.nome}"
+                    text = t.token
                     typeface = Typeface.MONOSPACE
+                    setTypeface(typeface, Typeface.BOLD)
+                    textSize = 15f
+                    setTextColor(VERDE_IPB)
+                    setPadding(dp(8), dp(4), dp(8), dp(4))
+                    background = roundedBox(VERDE_SUAVE, Color.TRANSPARENT)
+                })
+                row.addView(TextView(this).apply {
+                    text = "  ${t.nome}"
                     textSize = 14f
+                    setTextColor(Color.BLACK)
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 })
-                row.addView(Button(this).apply {
+                row.addView(TextView(this).apply {
                     text = "Copiar"
-                    textSize = 11f
+                    textSize = 13f
+                    setTextColor(VERDE_IPB)
+                    setTypeface(null, Typeface.BOLD)
+                    setPadding(dp(8), dp(4), dp(4), dp(4))
                     setOnClickListener { copyText("Token", t.token) }
                 })
                 card.addView(row)
@@ -395,273 +721,226 @@ class MainActivity : AppCompatActivity() {
             col.addView(card)
         }
 
-        // Fallback QR Code (ingerir V1:...)
-        val qrCard = makeCard()
-        qrCard.addView(makeTitle("Fallback QR Code (ingerir V1:...)"))
-        val qrInput = EditText(this).apply {
-            hint = "Cole a string V1:..."
-            setText(savedQrIngest)
-            textSize = 12f
-        }
-        qrCard.addView(qrInput)
-        qrCard.addView(makePrimaryButton("Ingerir voto via QR") {
-            savedQrIngest = qrInput.text.toString().trim()
-            if (savedQrIngest.isNotEmpty()) {
-                ble.boardIngestVoteQr(savedQrIngest)
-                savedQrIngest = ""
-            }
-        })
-        col.addView(qrCard)
-
+        col.addView(makeFooterRow(
+            leftLabel = "Encerrar sessão",
+            onLeft = { exitSession() },
+            rightLabel = "Detalhes técnicos",
+            onRight = { showingTechDetails = true; render() },
+        ))
         return col
     }
 
-    // --- Visão Delegado / Relay ---
-
-    private fun buildVoterView(st: StateSnapshot): LinearLayout {
-        val col = makeColumn()
-        if (ble.lastError.isNotEmpty()) col.addView(makeErrorText(ble.lastError))
-
-        if (!st.paired) {
-            val pending = st.pendingPairing
-            if (pending != null) {
-                val card = makeCard()
-                card.addView(makeTitle("Mesa descoberta via BLE!"))
-                card.addView(makeSubtext(pending.entidadeNome))
-                card.addView(TextView(this).apply {
-                    text = "SAS: ${pending.sas}"
-                    textSize = 26f
-                    typeface = Typeface.MONOSPACE
-                    setTypeface(typeface, Typeface.BOLD)
-                    setTextColor(VERDE_IPB)
-                    setPadding(0, dp(6), 0, dp(6))
-                })
-                card.addView(makeSubtext("Confirme se o código de 4 dígitos bate com o da tela da Mesa."))
-                card.addView(makePrimaryButton("Confirmar Mesa (SAS ${pending.sas})") {
-                    ble.confirmPairing()
-                })
-                col.addView(card)
-            } else {
-                val card = makeCard()
-                card.addView(makeTitle("Procurando Mesa ou Relay via BLE..."))
-                card.addView(makeSubtext("Deixe o iPhone aberto na tela da Mesa ou Relay. Sem Wi-Fi nem internet."))
-                if (!ble.isLocationEnabledForScan()) {
-                    card.addView(makeWarningBanner("Ligue a Localização (GPS) no Android 11 para o scan BLE funcionar!"))
-                }
-                col.addView(card)
-            }
-            return col
-        }
-
-        st.anuncio?.let { an ->
-            val card = makeCard()
-            card.addView(makeTitle(an.entidadeNome))
-            card.addView(makeSubtext("${an.cargoNome} · ${an.escrutinioNum}º escrutínio · ${an.statusLabel}"))
-            card.addView(TextView(this).apply {
-                text = "Progresso na Mesa: ${an.votaramCount} / ${an.presentesCount} votaram"
-                setTextColor(VERDE_IPB)
-                setTypeface(null, Typeface.BOLD)
-                setPadding(0, dp(4), 0, 0)
-            })
-            col.addView(card)
-        }
-
-        st.voteTracker?.let { col.addView(buildVoteTrackerCard(it)) }
-        st.resultado?.let { col.addView(buildResultadoCard(it)) }
-
-        val ced = st.cedula
-        if (ced != null && st.anuncio?.electionStatus == 1) {
-            val card = makeCard()
-            card.addView(makeTitle("Cédula recebida via GATT (${ced.votaveis.size} votáveis)"))
-
-            val tokenEdit = EditText(this).apply {
-                hint = "Token de 4 caracteres (ex.: K7M9)"
-                setText(savedToken)
-                typeface = Typeface.MONOSPACE
-                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
-            }
-            card.addView(tokenEdit)
-
-            val rg = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
-            val rbCand = RadioButton(this).apply { id = 1; text = "Candidato" }
-            val rbBranco = RadioButton(this).apply { id = 2; text = "Branco" }
-            val rbNulo = RadioButton(this).apply { id = 3; text = "Nulo" }
-            rg.addView(rbCand); rg.addView(rbBranco); rg.addView(rbNulo)
-            rg.check(savedVoteKind)
-            card.addView(rg)
-
-            val labels = ced.votaveis.map { "${it.nome} (${it.unidade})" }
-            val spinner = Spinner(this).apply {
-                adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, labels)
-                if (savedVoteeIndex in labels.indices) setSelection(savedVoteeIndex)
-                visibility = if (savedVoteKind == 1) View.VISIBLE else View.GONE
-            }
-            rg.setOnCheckedChangeListener { _, checkedId ->
-                savedVoteKind = checkedId
-                spinner.visibility = if (checkedId == 1) View.VISIBLE else View.GONE
-            }
-            card.addView(spinner)
-
-            card.addView(makePrimaryButton("Enviar Voto Cifrado (87B E2EE)") {
-                savedToken = tokenEdit.text.toString().trim().uppercase()
-                savedVoteKind = rg.checkedRadioButtonId
-                savedVoteeIndex = spinner.selectedItemPosition
-                if (savedToken.length != 4) {
-                    toast("Digite o token de 4 caracteres.")
-                    return@makePrimaryButton
-                }
-                val voteeId = if (savedVoteKind == 1 && savedVoteeIndex in ced.votaveis.indices) {
-                    ced.votaveis[savedVoteeIndex].electorId.toInt()
-                } else {
-                    0
-                }
-                ble.castVote(savedToken, savedVoteKind, voteeId)
-            })
-            col.addView(card)
-        } else if (st.anuncio?.electionStatus == 1) {
-            val card = makeCard()
-            card.addView(makeTitle("Recebendo cédula fragmentada via GATT..."))
-            col.addView(card)
-        }
-
-        return col
-    }
-
-    private fun buildVoteTrackerCard(tr: VoteTrackerSnapshot): LinearLayout {
-        val card = makeCard()
-        card.addView(makeTitle("Recibo do Voto: ${tr.statusText}"))
-        val latTxt = if (tr.latencyMs >= 0) " · Latência: ${tr.latencyMs} ms" else ""
-        card.addView(TextView(this).apply {
-            text = "ID: ${tr.receiptId.take(8)} · Tentativas: ${tr.attempts}$latTxt"
-            typeface = Typeface.MONOSPACE
-            textSize = 13f
-            setTextColor(
-                when {
-                    tr.pending -> Color.parseColor("#E65100")
-                    tr.statusCode == 0 -> VERDE_IPB
-                    else -> Color.RED
-                }
-            )
-        })
-        if (tr.qrVote.isNotEmpty()) {
-            makeQrBitmap(tr.qrVote, 360)?.let { bmp ->
-                card.addView(ImageView(this).apply {
-                    setImageBitmap(bmp)
-                    setPadding(0, dp(8), 0, dp(4))
-                })
-            }
-            card.addView(makeSecondaryButton("Copiar Fallback QR (V1:...)") {
-                copyText("QR Voto", tr.qrVote)
-            })
-        }
-        return card
-    }
+    // --- Cartão de Resultado ---
 
     private fun buildResultadoCard(res: ResultadoSnapshot): LinearLayout {
         val card = makeCard()
-        card.addView(makeTitle("Resultado Assinado · ${res.cargoNome} (${res.escrutinioNum}º escr.)"))
-        card.addView(makeSubtext("Depositados: ${res.depositados} · Maioria: ${res.limiar} · Brancos: ${res.brancos} · Nulos: ${res.nulos}"))
+        card.addView(makeCardTitle("Resultado · ${res.cargoNome}"))
+        card.addView(makeSubtext("${res.escrutinioNum}º escrutínio · Depositados: ${res.depositados} · Maioria: ${res.limiar}"))
         for (l in res.linhas) {
-            val eleito = if (l.electorId == res.eleitoId) " [ELEITO]" else ""
-            card.addView(TextView(this).apply {
-                text = "${l.nome}$eleito — ${l.votos} voto(s)"
-                textSize = 14f
-                if (l.electorId == res.eleitoId) {
-                    setTypeface(null, Typeface.BOLD)
-                    setTextColor(VERDE_IPB)
-                }
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(6), 0, dp(6))
+            }
+            val eleito = l.electorId == res.eleitoId
+            val left = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            left.addView(TextView(this).apply {
+                text = if (eleito) "${l.nome}  ·  Eleito" else l.nome
+                textSize = 16f
+                setTextColor(if (eleito) VERDE_IPB else Color.BLACK)
+                if (eleito) setTypeface(null, Typeface.BOLD)
             })
+            if (l.unidade.isNotEmpty()) {
+                left.addView(TextView(this).apply {
+                    text = l.unidade
+                    textSize = 12f
+                    setTextColor(TEXTO_SEC)
+                })
+            }
+            row.addView(left)
+            row.addView(TextView(this).apply {
+                text = "${l.votos}"
+                textSize = 18f
+                setTextColor(VERDE_IPB)
+                setTypeface(null, Typeface.BOLD)
+            })
+            card.addView(row)
+        }
+        if (res.brancos > 0 || res.nulos > 0) {
+            card.addView(makeSubtext("Brancos: ${res.brancos} · Nulos: ${res.nulos}"))
         }
         return card
     }
 
-    // --- Visão Malha & Logs ---
+    // --- Tela recolhida de Detalhes Técnicos (diagnóstico / multi-hop / logs) ---
 
-    private fun buildMeshLogsView(st: StateSnapshot): LinearLayout {
+    private fun buildTechDetailsView(st: StateSnapshot): LinearLayout {
         val col = makeColumn()
+        col.addView(makeSecondaryButton("← Voltar para a votação") {
+            showingTechDetails = false
+            render()
+        })
 
         val tel = makeCard()
-        tel.addView(makeTitle("Telemetria BLE"))
+        tel.addView(makeCardTitle("Diagnóstico BLE Mesh"))
         tel.addView(TextView(this).apply {
             typeface = Typeface.MONOSPACE
             textSize = 12f
-            text = "Pacotes RX: ${st.stats.packetsRx} · TX: ${st.stats.packetsTx} · Relay: ${st.stats.packetsRelayed}\n" +
-                "Frames GATT RX: ${st.stats.framesRx} · TX: ${st.stats.framesTx} · Erros: ${st.stats.errors}"
+            val scanTxt = if (ble.isScanning) "ON" else "OFF"
+            val advTxt = if (ble.isAdvertising) "ON" else "OFF"
+            val lat = st.voteTracker?.let { "\nÚltimo recibo: ${it.statusText} (${it.latencyMs} ms, ${it.attempts}x)" } ?: ""
+            text = "Papel: ${st.role} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})\n" +
+                "Scan: $scanTxt · Adv: $advTxt · Pares: ${st.peers.size}\n" +
+                "Pacotes RX: ${st.stats.packetsRx} · TX: ${st.stats.packetsTx} · Repassados (relay): ${st.stats.packetsRelayed}\n" +
+                "Frames RX: ${st.stats.framesRx} · TX: ${st.stats.framesTx} · Erros: ${st.stats.errors}" +
+                if (st.role == "board") "\nSegredos RAM ativos: ${st.stats.hasRoundSecrets}" else "" + lat
         })
         col.addView(tel)
 
         val peersCard = makeCard()
-        peersCard.addView(makeTitle("Pares GATT conectados (${st.peers.size})"))
+        peersCard.addView(makeCardTitle("Aparelhos conectados (${st.peers.size})"))
         if (st.peers.isEmpty()) {
-            peersCard.addView(makeSubtext("Nenhum par conectado ainda."))
+            peersCard.addView(makeSubtext("Nenhum aparelho conectado."))
         } else {
             for (p in st.peers) {
                 peersCard.addView(TextView(this).apply {
                     typeface = Typeface.MONOSPACE
                     textSize = 12f
-                    text = "${p.peerId.take(14)} · MTU ${p.mtu} · RX ${p.framesRx} · TX ${p.framesTx}"
+                    text = "${p.peerId.take(16)} · MTU ${p.mtu} · RX ${p.framesRx} · TX ${p.framesTx}"
                 })
             }
         }
         col.addView(peersCard)
 
-        val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        btnRow.addView(makeSecondaryButton("Vetores v1") { ble.runVectorCheck() }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        btnRow.addView(makeSecondaryButton("Copiar logs") {
-            copyText("Logs BLE", ble.allLogsText())
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        col.addView(btnRow)
+        if (st.role == "board") {
+            val qrCard = makeCard()
+            qrCard.addView(makeCardTitle("Fallback QR de voto (V1:...)"))
+            val qrInput = EditText(this).apply { hint = "V1:..."; textSize = 12f }
+            qrCard.addView(qrInput)
+            qrCard.addView(makePrimaryButton("Ingerir voto via QR") {
+                val v = qrInput.text.toString().trim()
+                if (v.isNotEmpty()) ble.boardIngestVoteQr(v)
+            })
+            col.addView(qrCard)
+        }
+
+        st.voteTracker?.qrVote?.takeIf { it.isNotEmpty() }?.let { qr ->
+            val qrCard = makeCard()
+            qrCard.addView(makeCardTitle("QR de contingência do voto"))
+            makeQrBitmap(qr, 340)?.let { bmp ->
+                qrCard.addView(ImageView(this).apply { setImageBitmap(bmp) })
+            }
+            qrCard.addView(makeSecondaryButton("Copiar string V1:") { copyText("QR Voto", qr) })
+            col.addView(qrCard)
+        }
+
+        val actionsCard = makeCard()
+        actionsCard.addView(makeSecondaryButton("Autoteste vetores v1") { ble.runVectorCheck() })
+        ble.vectorCheck?.let { vc ->
+            actionsCard.addView(TextView(this).apply {
+                text = if (vc.ok) "Vetores v1: OK (${vc.checks.size} checks)" else "Falha: ${vc.error}"
+                setTextColor(if (vc.ok) VERDE_IPB else Color.RED)
+                setTypeface(null, Typeface.BOLD)
+            })
+        }
+        actionsCard.addView(makeSecondaryButton("Copiar logs") { copyText("Logs BLE", ble.allLogsText()) })
+        col.addView(actionsCard)
 
         val logCard = makeCard()
         logCard.addView(TextView(this).apply {
             typeface = Typeface.MONOSPACE
             textSize = 11f
-            text = ble.allLogsText().ifEmpty { "(sem logs ainda)" }
+            text = ble.allLogsText().ifEmpty { "(sem logs)" }
             setTextIsSelectable(true)
         })
         col.addView(logCard)
-
         return col
     }
 
-    // --- Helpers de UI ---
+    // --- Helpers visuais ---
+
+    private fun humanReceiptMessage(code: Int): String = when (code) {
+        1 -> "Esse token não foi reconhecido pela Mesa. Confira o código entregue no credenciamento."
+        2 -> "Esse token já foi utilizado neste escrutínio."
+        3 -> "Este escrutínio já foi encerrado pela Mesa."
+        4 -> "Opção escolhida inválida para este escrutínio."
+        else -> "Não foi possível registrar seu voto. Tente novamente."
+    }
 
     private fun wrapScroll(child: View): ScrollView = ScrollView(this).apply {
         layoutParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
-            0,
-            1f,
+            LinearLayout.LayoutParams.MATCH_PARENT,
         )
         addView(child)
     }
 
     private fun makeColumn(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(dp(16), dp(12), dp(16), dp(24))
+        setPadding(dp(20), dp(20), dp(20), dp(32))
     }
 
     private fun makeCard(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(dp(12), dp(12), dp(12), dp(12))
-        background = GradientDrawable().apply {
-            setColor(FUNDO_CARTAO)
-            cornerRadius = dp(10).toFloat()
-            setStroke(dp(1), BORDA)
-        }
+        setPadding(dp(18), dp(18), dp(18), dp(18))
+        background = roundedBox(Color.WHITE, BORDA, radiusDp = 16)
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { setMargins(0, dp(8), 0, dp(8)) }
+    }
+
+    private fun makeNoticeCard(msg: String): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(16), dp(14), dp(16), dp(14))
+        background = roundedBox(Color.parseColor("#FEF3C7"), Color.parseColor("#F59E0B"), radiusDp = 12)
         layoutParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT,
         ).apply { setMargins(0, dp(6), 0, dp(6)) }
+        addView(TextView(this@MainActivity).apply {
+            text = msg
+            textSize = 14f
+            setTextColor(Color.parseColor("#92400E"))
+            setTypeface(null, Typeface.BOLD)
+        })
     }
 
-    private fun makeTitle(txt: String): TextView = TextView(this).apply {
+    private fun makeCodeBadge(code: String): TextView = TextView(this).apply {
+        text = code
+        textSize = 36f
+        typeface = Typeface.MONOSPACE
+        setTypeface(typeface, Typeface.BOLD)
+        letterSpacing = 0.2f
+        setTextColor(VERDE_IPB)
+        gravity = Gravity.CENTER
+        setPadding(dp(20), dp(10), dp(20), dp(10))
+        background = roundedBox(VERDE_SUAVE, Color.TRANSPARENT, radiusDp = 12)
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            setMargins(0, dp(10), 0, dp(12))
+        }
+    }
+
+    private fun makePill(label: String, bg: Int, fg: Int): TextView = TextView(this).apply {
+        text = label
+        textSize = 12f
+        setTextColor(fg)
+        setTypeface(null, Typeface.BOLD)
+        setPadding(dp(10), dp(4), dp(10), dp(4))
+        background = roundedBox(bg, Color.TRANSPARENT, radiusDp = 20)
+    }
+
+    private fun makeCardTitle(txt: String): TextView = TextView(this).apply {
         text = txt
-        textSize = 15f
-        setTextColor(VERDE_ESCURO)
+        textSize = 17f
+        setTextColor(VERDE_IPB)
         setTypeface(null, Typeface.BOLD)
         setPadding(0, 0, 0, dp(4))
     }
@@ -669,46 +948,99 @@ class MainActivity : AppCompatActivity() {
     private fun makeSubtext(txt: String): TextView = TextView(this).apply {
         text = txt
         textSize = 13f
-        setTextColor(Color.DKGRAY)
-        setPadding(0, dp(2), 0, dp(4))
+        setTextColor(TEXTO_SEC)
+        setPadding(0, dp(2), 0, dp(6))
     }
 
-    private fun makeWarningBanner(txt: String): TextView = TextView(this).apply {
+    private fun centeredText(txt: String, size: Float, color: Int, bold: Boolean): TextView = TextView(this).apply {
         text = txt
-        textSize = 13f
-        setTextColor(Color.parseColor("#B71C1C"))
-        setTypeface(null, Typeface.BOLD)
-        setPadding(0, dp(4), 0, dp(6))
+        textSize = size
+        setTextColor(color)
+        if (bold) setTypeface(null, Typeface.BOLD)
+        gravity = Gravity.CENTER_HORIZONTAL
+        setPadding(0, dp(3), 0, dp(3))
     }
 
     private fun makeErrorText(txt: String): TextView = TextView(this).apply {
         text = txt
         textSize = 13f
-        setTextColor(Color.RED)
-        setPadding(0, dp(4), 0, dp(6))
+        setTextColor(Color.parseColor("#B91C1C"))
+        gravity = Gravity.CENTER_HORIZONTAL
+        setPadding(0, dp(6), 0, dp(6))
     }
 
     private fun makePrimaryButton(label: String, onClick: () -> Unit): Button = Button(this).apply {
         text = label
+        isAllCaps = false
+        textSize = 16f
         setTextColor(Color.WHITE)
-        setBackgroundColor(VERDE_IPB)
+        setTypeface(null, Typeface.BOLD)
+        background = roundedBox(VERDE_IPB, Color.TRANSPARENT, radiusDp = 12)
+        setPadding(dp(16), dp(14), dp(16), dp(14))
         layoutParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT,
-        ).apply { setMargins(0, dp(6), 0, dp(6)) }
+        ).apply { setMargins(0, dp(8), 0, dp(4)) }
         setOnClickListener { onClick() }
     }
 
     private fun makeSecondaryButton(label: String, onClick: () -> Unit): Button = Button(this).apply {
         text = label
-        setTextColor(VERDE_ESCURO)
-        setBackgroundColor(FUNDO_CARTAO)
+        isAllCaps = false
+        textSize = 15f
+        setTextColor(VERDE_IPB)
+        setTypeface(null, Typeface.BOLD)
+        background = roundedBox(Color.WHITE, VERDE_IPB, radiusDp = 12)
+        setPadding(dp(16), dp(12), dp(16), dp(12))
         layoutParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT,
-        ).apply { setMargins(0, dp(4), 0, dp(4)) }
+        ).apply { setMargins(0, dp(8), 0, dp(4)) }
         setOnClickListener { onClick() }
     }
+
+    private fun makeFooterLink(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
+        text = label
+        textSize = 13f
+        setTextColor(TEXTO_SEC)
+        gravity = Gravity.CENTER_HORIZONTAL
+        setPadding(dp(12), dp(18), dp(12), dp(8))
+        setOnClickListener { onClick() }
+    }
+
+    private fun makeFooterRow(leftLabel: String, onLeft: () -> Unit, rightLabel: String, onRight: () -> Unit): LinearLayout =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, dp(14), 0, dp(8))
+            addView(TextView(this@MainActivity).apply {
+                text = leftLabel
+                textSize = 14f
+                setTextColor(TEXTO_SEC)
+                setTypeface(null, Typeface.BOLD)
+                setPadding(dp(14), dp(8), dp(14), dp(8))
+                setOnClickListener { onLeft() }
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = "·"
+                textSize = 14f
+                setTextColor(TEXTO_SEC)
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = rightLabel
+                textSize = 13f
+                setTextColor(TEXTO_SEC)
+                setPadding(dp(14), dp(8), dp(14), dp(8))
+                setOnClickListener { onRight() }
+            })
+        }
+
+    private fun roundedBox(fill: Int, stroke: Int, radiusDp: Int = 10): GradientDrawable =
+        GradientDrawable().apply {
+            setColor(fill)
+            cornerRadius = dp(radiusDp).toFloat()
+            if (stroke != Color.TRANSPARENT) setStroke(dp(1), stroke)
+        }
 
     private fun copyText(label: String, value: String) {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager

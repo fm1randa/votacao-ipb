@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		33131061B4DB95BDADD0EE65 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 8E063B42991164B0ECE6E2E0 /* Assets.xcassets */; };
 		3F14B61164BFA4DED3AF3408 /* BleMeshController.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEE3ACCD764D20D5181B3AA4 /* BleMeshController.swift */; };
 		642607AC9EB6DF3251DE98A6 /* BleModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2D05DB1F4040024B1AB8F5B /* BleModels.swift */; };
 		672FF50A76E71399970EFE0E /* MotorBleGo.swift in Sources */ = {isa = PBXBuildFile; fileRef = A319C211BC705ABD19F9F341 /* MotorBleGo.swift */; };
@@ -32,6 +33,7 @@
 		0C842785369D6D786B594955 /* VotacaoBleSpike.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = VotacaoBleSpike.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		1F7F7F6A7F9DAB7AA83D618C /* BleMotorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BleMotorTests.swift; sourceTree = "<group>"; };
 		895BEFB94B9EAF02936DB468 /* VotacaoBleSpikeTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = VotacaoBleSpikeTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		8E063B42991164B0ECE6E2E0 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A319C211BC705ABD19F9F341 /* MotorBleGo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MotorBleGo.swift; sourceTree = "<group>"; };
 		B232308C582EF903524AC6B4 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		DEE3ACCD764D20D5181B3AA4 /* BleMeshController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BleMeshController.swift; sourceTree = "<group>"; };
@@ -89,6 +91,7 @@
 		E249954A0C31D16F7B1F827F /* VotacaoBleSpike */ = {
 			isa = PBXGroup;
 			children = (
+				8E063B42991164B0ECE6E2E0 /* Assets.xcassets */,
 				DEE3ACCD764D20D5181B3AA4 /* BleMeshController.swift */,
 				F2D05DB1F4040024B1AB8F5B /* BleModels.swift */,
 				B232308C582EF903524AC6B4 /* ContentView.swift */,
@@ -107,6 +110,7 @@
 			buildConfigurationList = 92180E269705650B1289DD1D /* Build configuration list for PBXNativeTarget "VotacaoBleSpike" */;
 			buildPhases = (
 				4B56F6DD3A05D6C27EE0AA70 /* Sources */,
+				9DF81FD5F542076D383F55E9 /* Resources */,
 				9175E1116A2EE05B0B999B29 /* Frameworks */,
 			);
 			buildRules = (
@@ -171,6 +175,17 @@
 			);
 		};
 /* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		9DF81FD5F542076D383F55E9 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				33131061B4DB95BDADD0EE65 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		4B56F6DD3A05D6C27EE0AA70 /* Sources */ = {
@@ -356,7 +371,7 @@
 				);
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = VotacaoBleSpike/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = "Votação BLE";
+				INFOPLIST_KEY_CFBundleDisplayName = "Votação IPB";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
@@ -384,7 +399,7 @@
 				);
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = VotacaoBleSpike/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = "Votação BLE";
+				INFOPLIST_KEY_CFBundleDisplayName = "Votação IPB";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;

@@ -1172,7 +1172,7 @@ func (s *Session) logLocked(format string, args ...any) {
 }
 
 func seedSpikeElection(ctx context.Context, st *store.Store) (int64, []int64, []SpikeTokenInfo, error) {
-	congID, err := st.CreateCongress(ctx, store.AmbitoFederacao, "UMP", "Federação de UMPs (Spike BLE)", 2026)
+	congID, err := st.CreateCongress(ctx, store.AmbitoFederacao, "UMP", "Federação de UMPs", 2026)
 	if err != nil {
 		return 0, nil, nil, err
 	}
