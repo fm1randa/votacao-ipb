@@ -1,0 +1,61 @@
+# Projeto Xcode do Spike BLE (Fase 2) gerado via XcodeGen:
+# `cd spike/ble/ios && xcodegen`
+name: VotacaoBleSpike
+options:
+  bundleIdPrefix: app.votacao
+  deploymentTarget:
+    iOS: "17.0"
+  developmentLanguage: pt-BR
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.1-spike"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  VotacaoBleSpike:
+    type: application
+    platform: iOS
+    sources:
+      - VotacaoBleSpike
+    dependencies:
+      - framework: VotacaoBle.xcframework
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.votacao.blespike
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: "Votação IPB"
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
+        INFOPLIST_FILE: VotacaoBleSpike/Info.plist
+        OTHER_LDFLAGS: "-lresolv"
+        CODE_SIGN_STYLE: Automatic
+  VotacaoBleSpikeTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - VotacaoBleSpikeTests
+    dependencies:
+      - target: VotacaoBleSpike
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: app.votacao.blespike.tests
+schemes:
+  VotacaoBleSpike:
+    build:
+      targets:
+        VotacaoBleSpike: all
+        VotacaoBleSpikeTests: [test]
+      preActions:
+        - script: |
+            export PATH="/opt/homebrew/bin:/usr/local/go/bin:/usr/local/bin:$PATH"
+            [ -d "$SRCROOT/VotacaoBle.xcframework" ] || "$SRCROOT/../build-ios.sh"
+          settingsTarget: VotacaoBleSpike
+    test:
+      targets:
+        - VotacaoBleSpikeTests

@@ -307,10 +307,37 @@ func TestVetoresCruzadosV1(t *testing.T) {
 	}
 
 	// Compara geração determinística bit-a-bit contra o arquivo versionado.
-	wantJSON, _ := json.Marshal(want)
-	gotJSON, _ := json.Marshal(got)
+	// Obs.: `RESULTADO` usa raw deflate (RFC 1951), cujo bloco final pode variar
+	// entre versões de Go (ex.: Go 1.26 vs Go 1.27) preservando o mesmo payload
+	// descomprimido e assinatura Ed25519 — por isso validamos seu cabeçalho e
+	// payload canônico descomprimido separadamente logo abaixo.
+	wantCmp, gotCmp := want, got
+	wantCmp.Resultado.PacketHex = ""
+	gotCmp.Resultado.PacketHex = ""
+	wantJSON, _ := json.Marshal(wantCmp)
+	gotJSON, _ := json.Marshal(gotCmp)
 	if !bytes.Equal(wantJSON, gotJSON) {
 		t.Fatalf("regressão nos vetores cruzados de %s — quebrou compatibilidade binária com Kotlin/Swift!", path)
+	}
+
+	wantResRaw, err := hex.DecodeString(want.Resultado.PacketHex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotResRaw, err := hex.DecodeString(got.Resultado.PacketHex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantResPkt, err := DecodePacket(wantResRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotResPkt, err := DecodePacket(gotResRaw)
+	if err != nil {
+		t.Fatalf("DecodePacket(RESULTADO do vetor) falhou: %v", err)
+	}
+	if wantResPkt.Header != gotResPkt.Header || !bytes.Equal(wantResPkt.Payload, gotResPkt.Payload) {
+		t.Fatalf("regressão no payload canônico descomprimido de RESULTADO em %s!", path)
 	}
 
 	// Re-decodifica e verifica assinaturas/cifras carregadas do JSON.

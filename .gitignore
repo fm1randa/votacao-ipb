@@ -24,3 +24,13 @@ android/app/build/
 android/local.properties
 android/app/src/main/jniLibs/
 *.apk
+
+# Spike BLE Fase 2 (spike/ble/) — artefatos nativos compilados localmente
+spike/ble/ios/build/
+spike/ble/ios/VotacaoBle.xcframework/
+spike/ble/android/.gradle/
+spike/ble/android/.kotlin/
+spike/ble/android/build/
+spike/ble/android/app/build/
+spike/ble/android/local.properties
+spike/ble/android/app/src/main/jniLibs/
