@@ -3,6 +3,7 @@ package app.votacao.ipb
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.TimeZone
 
 data class OutboundPeer(val peerId: String, val frames: List<ByteArray>)
 
@@ -293,6 +294,12 @@ data class VectorCheckResult(
 object BleEngine {
     init {
         System.loadLibrary("votacao_ble")
+        // O Go no Android não acha o fuso do aparelho (fica em UTC): informa o
+        // deslocamento atual para os horários da Mesa saírem em hora local.
+        val offsetSegundos = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 1000
+        nativeDispatch(
+            JSONObject().put("cmd", "definir_fuso_horario").put("offset_segundos", offsetSegundos).toString()
+        )
     }
 
     @JvmStatic private external fun nativeStartBoard(dataDir: String): String

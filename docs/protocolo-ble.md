@@ -191,6 +191,17 @@ Todos os inteiros são **big-endian**; strings são **UTF-8** prefixadas por
   pedido **fora do rol pede a unidade** (Âmbitos federados: unidade ou Nato;
   desligado no Âmbito local, onde basta o nome). Demais bits zerados.
   Com os bits 1 e 2 desligados o byte é idêntico ao bool anterior.
+  Decodificadores **devem** ler o byte por máscara (`flags & 0x01`) e ignorar
+  os bits reservados (3–7).
+
+  > **Incompatibilidade com apps antigos (até v0.45):** o decodificador antigo
+  > lia `abertura_declarada == 1` e rejeita bytes sobrando no fim do pacote, por
+  > isso não havia como acrescentar um campo que ele ignorasse. Com o
+  > recebimento de Solicitações aberto (o padrão) ou o pedido fora do rol
+  > pedindo unidade, esses apps leem a Abertura como **não declarada**. Todos
+  > os aparelhos da mesma malha precisam estar na mesma versão (a da Mesa ou
+  > mais nova). O Kotlin e o Swift não decodificam o pacote: recebem o estado
+  > já decodificado pelo motor Go (`abertura_declarada` no JSON da Session).
 - `round_id` (`uint32`): `0` se nenhum escrutínio ativo.
 - `escrutinio_num` (`uint8`): `1..3`.
 - `votaram_count` (`uint16`): total depositado no escrutínio aberto (**apenas

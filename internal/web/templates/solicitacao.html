@@ -83,11 +83,16 @@
 <body><div class="wrap stagger">
   <div class="brand brand--sm"><img src="/assets/img/logo_ipb.png" alt="IPB"></div>
   <p class="eyebrow">Solicitação de acesso</p>
+  {{if eq .Status "pendente"}}
   <div hx-ext="sse" sse-connect="/events">
     <div hx-get="/delegado/aguardando/fragment" hx-trigger="sse:tick, every 15s" hx-target="this" hx-swap="innerHTML">
       {{template "aguardandoLive" .}}
     </div>
   </div>
+  {{else}}
+  {{/* Tela terminal: não consulta mais o status (evita recarregar à toa). */}}
+  {{template "aguardandoLive" .}}
+  {{end}}
 </div></body></html>{{end}}
 
 {{define "aguardandoLive"}}
@@ -105,6 +110,10 @@
     <div class="card"><p style="margin:0">A Mesa recusou sua solicitação de acesso. Procure a Mesa; se foi um engano, você pode pedir de novo.</p></div>
     <a class="btn" href="/delegado/solicitar">Pedir de novo</a>
     <a class="ghost btn" href="/">Início</a>
+  {{else if eq .Status "credenciado_pela_mesa"}}
+    <h1>Você já foi credenciado pela Mesa — use o Token que recebeu</h1>
+    <div class="card"><p style="margin:0">A Mesa credenciou você pessoalmente enquanto o pedido esperava. Entre com o Token que a Mesa lhe entregou.</p></div>
+    <a class="btn" href="/delegado/login">Entrar com o Token</a>
   {{else}}
     <h1>Procure a Mesa</h1>
     <div class="card"><p style="margin:0">Seu acesso já foi entregue. Se você não está conseguindo votar, procure a Mesa.</p></div>

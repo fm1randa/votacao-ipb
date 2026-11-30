@@ -404,8 +404,8 @@ func (s *Store) EnsureTokens(ctx context.Context, congressID int64) error {
 // electorCols são as colunas padrão de leitura do rol (alias e/l/sl).
 const electorCols = `e.id, e.nome, e.local_id, COALESCE(l.nome,''), e.sub_local_id, COALESCE(sl.nome,''),
 	 e.nato, e.nascimento, e.credenciado, e.presente,
-	 COALESCE((SELECT strftime('%H:%M', so.resolvido_em, 'localtime') FROM solicitacao so
-	           WHERE so.elector_id = e.id AND so.status = 'aprovada' ORDER BY so.id DESC LIMIT 1), '')`
+	 COALESCE((SELECT so.resolvido_em FROM solicitacao so
+	           WHERE so.elector_id = e.id AND so.status = '` + SolicitacaoAprovada + `' ORDER BY so.id DESC LIMIT 1), '')`
 
 const electorJoins = ` LEFT JOIN local l ON l.id = e.local_id LEFT JOIN local sl ON sl.id = e.sub_local_id`
 
@@ -451,6 +451,7 @@ func (s *Store) queryElectors(ctx context.Context, query string, args ...interfa
 			return nil, err
 		}
 		e.Nato, e.Credenciado, e.Presente = nato == 1, cred == 1, pres == 1
+		e.CredenciadoPorSolicitacaoEm = horaLocal(e.CredenciadoPorSolicitacaoEm)
 		out = append(out, e)
 	}
 	return out, rows.Err()
@@ -498,7 +499,16 @@ func (s *Store) Credenciar(ctx context.Context, congressID, electorID int64) (st
 func (s *Store) descCredenciar(ctx context.Context, electorID int64, sufixo string) string {
 	var nome string
 	s.db.QueryRowContext(ctx, `SELECT nome FROM elector WHERE id = ?`, electorID).Scan(&nome)
-	if cong, err := s.FirstCongress(ctx); err == nil && cong.Ambito == AmbitoLocal {
+	var ambito string
+	if cong, err := s.FirstCongress(ctx); err == nil {
+		ambito = cong.Ambito
+	}
+	return descCredenciamento(ambito, nome, sufixo)
+}
+
+// descCredenciamento é o texto do Credenciamento no Histórico para `nome`.
+func descCredenciamento(ambito, nome, sufixo string) string {
+	if ambito == AmbitoLocal {
 		return "Registrou na chamada: " + nome + sufixo
 	}
 	return "Credenciou " + nome + sufixo

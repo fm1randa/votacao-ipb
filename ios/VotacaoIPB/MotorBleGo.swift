@@ -5,6 +5,16 @@ import VotacaoBle
 struct MotorBleGo: Sendable {
     private let decoder = JSONDecoder()
 
+    /// Informa ao motor Go o fuso do aparelho, para os horários da Mesa (fila,
+    /// alertas, "credenciado por Solicitação às HH:MM") saírem em hora local.
+    func definirFusoHorario() {
+        _ = dispatch(["cmd": "definir_fuso_horario", "offset_segundos": TimeZone.current.secondsFromGMT()])
+    }
+
+    init() {
+        definirFusoHorario()
+    }
+
     func startBoard(dataDir: String) -> ActionResult {
         decodeAction(dataDir.withCString { VotacaoBleStartBoard(UnsafeMutablePointer(mutating: $0)) })
     }

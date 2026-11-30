@@ -25,7 +25,7 @@ var domainTables = []string{"vote", "round_candidate", "round", "position", "sol
 // Token↔pessoa (ADR-0013, ADR-0017). O Restaurar o preserva à parte.
 var snapshotSelect = map[string]string{
 	"solicitacao": `SELECT id, congress_id, elector_id, nome, local_id, local_nome, nascimento, nato,
-		status, criado_em, resolvido_em, resgate_hash FROM solicitacao`,
+		status, criado_em, resolvido_em, motivo, resgate_hash FROM solicitacao`,
 }
 
 type rowQuerier interface {

@@ -279,3 +279,93 @@ func TestSolicitacaoPeloHTTP_BuscaMostraUnidadeEOTelaoNaoMostraAFila(t *testing.
 		}
 	}
 }
+
+// Desfazer a aprovação depois do resgate devolve a Solicitação a pendente; o
+// celular de quem pediu volta a "Aguardando a Mesa" e uma nova aprovação
+// entrega o Token ao mesmo aparelho (ADR-0017).
+func TestSolicitacaoPeloHTTP_DesfazerDepoisDoResgateVoltaAEspera(t *testing.T) {
+	ctx := context.Background()
+	srv, st := newTestServer(t)
+	cong, _, socio6 := plenariaComEscrutinio(t, st)
+	ts := httptest.NewServer(srv.Routes())
+	defer ts.Close()
+	mesa := mesaLogada(t, st, ts.URL)
+	cel := novoAparelho(t, ts.URL)
+
+	cel.post("/delegado/solicitar", url.Values{"elector_id": {strconv.FormatInt(socio6, 10)}})
+	aprovar := func() {
+		t.Helper()
+		pend, _ := st.SolicitacoesPendentes(ctx, cong)
+		if len(pend) != 1 {
+			t.Fatalf("esperava 1 Solicitação pendente, veio %d", len(pend))
+		}
+		if r := mesa.req("POST", "/board/solicitacoes/aprovar",
+			url.Values{"id": {strconv.FormatInt(pend[0].ID, 10)}}, true); r.StatusCode != 200 {
+			t.Fatalf("aprovar: %d %s", r.StatusCode, r.corpo)
+		}
+	}
+	aprovar()
+	cel.get("/delegado/aguardando")
+	tok1 := cel.cookies[delegadoCookie]
+	if tok1 == nil {
+		t.Fatal("1ª aprovação: o celular deveria entrar")
+	}
+
+	// A Mesa desfaz a aprovação.
+	if r := mesa.req("POST", "/board/undo", nil, true); r.StatusCode >= 400 {
+		t.Fatalf("desfazer: %d %s", r.StatusCode, r.corpo)
+	}
+
+	// O celular percebe que o Token deixou de valer e volta à espera.
+	if r := cel.get("/delegado/fragment"); r.Header.Get("HX-Redirect") != "/delegado/aguardando" {
+		t.Fatalf("Token invalidado: o hub deveria mandar à espera, veio %q", r.Header.Get("HX-Redirect"))
+	}
+	if r := cel.get("/delegado"); r.Header.Get("Location") != "/delegado/aguardando" {
+		t.Fatalf("Token invalidado: /delegado deveria mandar à espera, veio %d -> %q", r.StatusCode, r.Header.Get("Location"))
+	}
+	if r := cel.get("/delegado/aguardando"); r.StatusCode != 200 || !strings.Contains(r.corpo, "Aguardando a Mesa") {
+		t.Fatalf("depois do Desfazer o celular deveria ver \"Aguardando a Mesa\" (status %d)", r.StatusCode)
+	}
+
+	// Nova aprovação: o mesmo aparelho recebe o Token e entra.
+	aprovar()
+	r := cel.get("/delegado/aguardando")
+	tok2 := cel.cookies[delegadoCookie]
+	// (O código pode até coincidir com o 1º: o Desfazer o devolveu à pilha.)
+	if tok2 == nil || !strings.Contains(r.corpo, tok2.Value) {
+		t.Fatalf("2ª aprovação: o celular deveria receber o Token de novo (status %d)", r.StatusCode)
+	}
+	if r := cel.get("/delegado"); r.StatusCode != 200 {
+		t.Fatalf("2ª aprovação: o hub do votante deveria abrir, veio %d -> %q", r.StatusCode, r.Header.Get("Location"))
+	}
+}
+
+// Credenciado à mão pela Mesa enquanto esperava: o celular não vê "Recusada",
+// e sim que já foi credenciado e deve usar o Token que recebeu.
+func TestSolicitacaoPeloHTTP_CredenciadoPelaMesaNaoApareceComoRecusada(t *testing.T) {
+	ctx := context.Background()
+	srv, st := newTestServer(t)
+	cong, _, socio6 := plenariaComEscrutinio(t, st)
+	ts := httptest.NewServer(srv.Routes())
+	defer ts.Close()
+	cel := novoAparelho(t, ts.URL)
+	cel.post("/delegado/solicitar", url.Values{"elector_id": {strconv.FormatInt(socio6, 10)}})
+	if _, err := st.Credenciar(ctx, cong, socio6); err != nil {
+		t.Fatal(err)
+	}
+	r := cel.get("/delegado/aguardando")
+	if strings.Contains(r.corpo, "Recusada") ||
+		!strings.Contains(r.corpo, "Você já foi credenciado pela Mesa — use o Token que recebeu") {
+		t.Fatalf("credenciado pela Mesa: mensagem errada (status %d):\n%s", r.StatusCode, r.corpo)
+	}
+	if strings.Contains(r.corpo, "/delegado/aguardando/fragment") {
+		t.Fatal("tela terminal não deveria continuar consultando o status")
+	}
+	// Se a Mesa desfizer o Credenciamento manual, o aparelho volta à espera.
+	if err := st.UndoLast(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if r := cel.get("/delegado/aguardando"); !strings.Contains(r.corpo, "Aguardando a Mesa") {
+		t.Fatalf("depois do Desfazer o aparelho deveria voltar à espera (status %d)", r.StatusCode)
+	}
+}

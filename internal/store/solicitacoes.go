@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"time"
 )
 
 // Solicitação de acesso (ADR-0017; GLOSSARY.md). O Delegado (ou Sócio Ativo)
@@ -27,6 +28,11 @@ const (
 	SolicitacaoRecusada = "recusada"
 )
 
+// MotivoCredenciadoPelaMesa marca a Solicitação recusada porque a Mesa
+// credenciou a pessoa à mão enquanto ela esperava: é terminal, mas não é recusa
+// (não conta no relatório/ata; quem pediu é orientado a usar o Token recebido).
+const MotivoCredenciadoPelaMesa = "credenciado_pela_mesa"
+
 var (
 	ErrSolicitacaoNaoEncontrada = errors.New("solicitação não encontrada")
 	ErrSolicitacaoNaoPendente   = errors.New("solicitação já foi resolvida")
@@ -45,17 +51,30 @@ type Solicitacao struct {
 	Nascimento sql.NullString
 	Nato       bool
 	Status     string
-	CriadoEm   string
+	CriadoEm   string // HH:MM, hora local
 }
 
 // NoRol diz se a Solicitação casou com um nome do rol.
 func (s Solicitacao) NoRol() bool { return s.ElectorID.Valid }
 
-// ResultadoResgate é o que quem pediu enxerga: o status e, só no primeiro
-// resgate de uma aprovada, o Token.
+// ResultadoResgate é o que quem pediu enxerga: o status (e o motivo de uma
+// recusada) e, só no primeiro resgate de uma aprovada, o Token.
 type ResultadoResgate struct {
 	Status string
+	Motivo string
 	Token  string
+}
+
+// horaLocal converte um `datetime('now')` do SQLite (sempre UTC) em HH:MM na
+// hora local do aparelho. A conversão fica no Go, não no `'localtime'` do
+// SQLite: nos apps o fuso vem de time.Local, que o app informa ao motor
+// (blebridge: comando "definir_fuso_horario"). Valor que não é data volta igual.
+func horaLocal(utc string) string {
+	t, err := time.ParseInLocation("2006-01-02 15:04:05", utc, time.UTC)
+	if err != nil {
+		return utc
+	}
+	return t.In(time.Local).Format("15:04")
 }
 
 func hashResgate(resgate string) string {
@@ -98,9 +117,10 @@ func (s *Store) solicitarPeloRol(ctx context.Context, congressID, electorID int6
 	err = tx.QueryRowContext(ctx, `
 		SELECT e.nome, e.local_id, COALESCE(l.nome, ''), e.nascimento, e.nato, e.credenciado,
 		       (SELECT COUNT(*) FROM solicitacao s
-		        WHERE s.elector_id = e.id AND s.status IN ('pendente', 'aprovada'))
+		        WHERE s.elector_id = e.id AND s.status IN (?, ?))
 		FROM elector e LEFT JOIN local l ON l.id = e.local_id
-		WHERE e.id = ? AND e.congress_id = ?`, electorID, congressID).
+		WHERE e.id = ? AND e.congress_id = ?`,
+		SolicitacaoPendente, SolicitacaoAprovada, electorID, congressID).
 		Scan(&e.Nome, &e.LocalID, &e.LocalNome, &e.Nascimento, &nato, &credenciado, &ativas)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", errors.New("não encontrado no rol")
@@ -166,8 +186,8 @@ func (s *Store) SolicitacoesPendentes(ctx context.Context, congressID int64) ([]
 		FROM solicitacao s
 		LEFT JOIN elector e ON e.id = s.elector_id
 		LEFT JOIN local l   ON l.id = e.local_id
-		WHERE s.congress_id = ? AND s.status = 'pendente'
-		ORDER BY s.id`, congressID)
+		WHERE s.congress_id = ? AND s.status = ?
+		ORDER BY s.id`, congressID, SolicitacaoPendente)
 	if err != nil {
 		return nil, err
 	}
@@ -181,6 +201,7 @@ func (s *Store) SolicitacoesPendentes(ctx context.Context, congressID int64) ([]
 			return nil, err
 		}
 		sol.Nato = nato == 1
+		sol.CriadoEm = horaLocal(sol.CriadoEm)
 		out = append(out, sol)
 	}
 	return out, rows.Err()
@@ -188,32 +209,21 @@ func (s *Store) SolicitacoesPendentes(ctx context.Context, congressID int64) ([]
 
 // AprovarSolicitacao credencia quem pediu (Presença + Token), como o Credenciar
 // da Mesa, numa Operação do Histórico. O Token fica guardado na Solicitação só
-// até o resgate e NÃO é devolvido a quem aprova.
+// até o resgate e NÃO é devolvido a quem aprova. Fora do rol, aprova com os
+// dados enviados (ver AprovarSolicitacaoForaDoRol).
 func (s *Store) AprovarSolicitacao(ctx context.Context, id int64) error {
-	var congressID int64
-	var electorID sql.NullInt64
-	var status string
-	err := s.db.QueryRowContext(ctx,
-		`SELECT congress_id, elector_id, status FROM solicitacao WHERE id = ?`, id).
-		Scan(&congressID, &electorID, &status)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrSolicitacaoNaoEncontrada
-	}
+	congressID, electorID, err := s.solicitacaoPendente(ctx, id)
 	if err != nil {
 		return err
 	}
-	if status != SolicitacaoPendente {
-		return ErrSolicitacaoNaoPendente
-	}
 	if !electorID.Valid {
-		// Fora do rol sem edição: aprova com os dados enviados.
 		dados, err := s.dadosForaDoRol(ctx, id)
 		if err != nil {
 			return err
 		}
-		return s.AprovarSolicitacaoForaDoRol(ctx, id, dados)
+		return s.aprovarForaDoRol(ctx, id, congressID, dados)
 	}
-	desc := s.descCredenciar(ctx, electorID.Int64, " (Solicitação de acesso)")
+	desc := s.descCredenciar(ctx, electorID.Int64, sufixoSolicitacao)
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -232,21 +242,50 @@ func (s *Store) AprovarSolicitacao(ctx context.Context, id int64) error {
 	if credenciado == 1 {
 		return ErrSolicitacaoDuplicada
 	}
-	code, err := credenciarTx(ctx, tx, congressID, electorID.Int64)
+	if err := credenciarSolicitacaoTx(ctx, tx, id, congressID, electorID.Int64); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// sufixoSolicitacao marca no Histórico o credenciamento vindo de Solicitação.
+const sufixoSolicitacao = " (Solicitação de acesso)"
+
+// solicitacaoPendente lê o congresso e o nome do rol de uma Solicitação que
+// ainda pode ser aprovada.
+func (s *Store) solicitacaoPendente(ctx context.Context, id int64) (congressID int64, electorID sql.NullInt64, err error) {
+	var status string
+	err = s.db.QueryRowContext(ctx,
+		`SELECT congress_id, elector_id, status FROM solicitacao WHERE id = ?`, id).
+		Scan(&congressID, &electorID, &status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, electorID, ErrSolicitacaoNaoEncontrada
+	}
+	if err == nil && status != SolicitacaoPendente {
+		err = ErrSolicitacaoNaoPendente
+	}
+	return congressID, electorID, err
+}
+
+// credenciarSolicitacaoTx credencia `electorID` e marca a Solicitação como
+// aprovada, guardando o Token até o resgate. Só sai de pendente uma vez
+// (guarda contra aprovação concorrente).
+func credenciarSolicitacaoTx(ctx context.Context, tx *sql.Tx, id, congressID, electorID int64) error {
+	code, err := credenciarTx(ctx, tx, congressID, electorID)
 	if err != nil {
 		return err
 	}
-	// Guarda contra aprovação concorrente: só sai de pendente uma vez.
 	res, err := tx.ExecContext(ctx, `
-		UPDATE solicitacao SET status = 'aprovada', resolvido_em = datetime('now'), token_entregue = ?
-		WHERE id = ? AND status = 'pendente'`, code, id)
+		UPDATE solicitacao SET status = ?, resolvido_em = datetime('now'), token_entregue = ?, elector_id = ?
+		WHERE id = ? AND status = ?`,
+		SolicitacaoAprovada, code, electorID, id, SolicitacaoPendente)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrSolicitacaoNaoPendente
 	}
-	return tx.Commit()
+	return nil
 }
 
 // RolParaSolicitacao lista os nomes do rol que podem ser escolhidos numa
@@ -280,16 +319,17 @@ func (s *Store) ResgatarSolicitacao(ctx context.Context, resgate string) (Result
 	defer tx.Rollback()
 	var id int64
 	var r ResultadoResgate
-	var token sql.NullString
+	var token, motivo sql.NullString
 	err = tx.QueryRowContext(ctx,
-		`SELECT id, status, token_entregue FROM solicitacao WHERE resgate_hash = ?`,
-		hashResgate(resgate)).Scan(&id, &r.Status, &token)
+		`SELECT id, status, motivo, token_entregue FROM solicitacao WHERE resgate_hash = ?`,
+		hashResgate(resgate)).Scan(&id, &r.Status, &motivo, &token)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrSolicitacaoNaoEncontrada
 	}
 	if err != nil {
 		return r, err
 	}
+	r.Motivo = motivo.String
 	if r.Status == SolicitacaoAprovada && token.Valid {
 		r.Token = token.String
 		if _, err := tx.ExecContext(ctx,
@@ -319,7 +359,7 @@ func lerEstadoEfemeroSolicitacoes(ctx context.Context, tx *sql.Tx) (estadoEfemer
 	rows, err := tx.QueryContext(ctx, `
 		SELECT id, congress_id, elector_id, nome, local_id, local_nome, nascimento, nato,
 		       status, criado_em, resgate_hash, token_entregue
-		FROM solicitacao WHERE status = 'pendente' OR token_entregue IS NOT NULL`)
+		FROM solicitacao WHERE status = ? OR token_entregue IS NOT NULL`, SolicitacaoPendente)
 	if err != nil {
 		return ef, err
 	}
@@ -356,8 +396,9 @@ func (ef estadoEfemeroSolicitacoes) reaplicar(ctx context.Context, tx *sql.Tx) e
 	for id, tok := range ef.tokens {
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE solicitacao SET token_entregue = ?
-			WHERE id = ? AND status = 'aprovada'
-			  AND EXISTS (SELECT 1 FROM token WHERE token = ? AND entregue = 1)`, tok, id, tok); err != nil {
+			WHERE id = ? AND status = ?
+			  AND EXISTS (SELECT 1 FROM token WHERE token = ? AND entregue = 1)`,
+			tok, id, SolicitacaoAprovada, tok); err != nil {
 			return err
 		}
 	}
@@ -365,20 +406,20 @@ func (ef estadoEfemeroSolicitacoes) reaplicar(ctx context.Context, tx *sql.Tx) e
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO solicitacao(id, congress_id, elector_id, nome, local_id, local_nome,
 			                        nascimento, nato, status, criado_em, resgate_hash)
-			SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'pendente', ?, ?
+			SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 			WHERE EXISTS (SELECT 1 FROM congress WHERE id = ?)
 			  AND (? IS NULL OR EXISTS (SELECT 1 FROM elector WHERE id = ? AND credenciado = 0))
 			  AND (? IS NULL OR EXISTS (SELECT 1 FROM local WHERE id = ?))
 			  AND NOT EXISTS (SELECT 1 FROM solicitacao WHERE id = ? OR resgate_hash = ?)
 			  AND (? IS NULL OR NOT EXISTS (SELECT 1 FROM solicitacao
-			        WHERE elector_id = ? AND status IN ('pendente', 'aprovada')))`,
+			        WHERE elector_id = ? AND status IN (?, ?)))`,
 			p["id"], p["congress_id"], p["elector_id"], p["nome"], p["local_id"], p["local_nome"],
-			p["nascimento"], p["nato"], p["criado_em"], p["resgate_hash"],
+			p["nascimento"], p["nato"], SolicitacaoPendente, p["criado_em"], p["resgate_hash"],
 			p["congress_id"],
 			p["elector_id"], p["elector_id"],
 			p["local_id"], p["local_id"],
 			p["id"], p["resgate_hash"],
-			p["elector_id"], p["elector_id"]); err != nil {
+			p["elector_id"], p["elector_id"], SolicitacaoPendente, SolicitacaoAprovada); err != nil {
 			return err
 		}
 	}

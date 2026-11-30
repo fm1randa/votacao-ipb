@@ -198,3 +198,23 @@ func TestSolicitacaoForaDoRolSoAMesaAbreComOsDados(t *testing.T) {
 		t.Fatal("pedido fora do rol sem nome deveria ser rejeitado")
 	}
 }
+
+// O `estado_flags` é lido bit a bit: bits ainda reservados (3–7) não podem
+// apagar a Abertura declarada, como acontecia no decodificador antigo (`== 1`).
+func TestAnuncioLeEstadoFlagsPorMascaraIgnorandoBitsReservados(t *testing.T) {
+	mesa := chavesDeTeste(t)
+	a := AnuncioMesa{StateVer: 1, AberturaDeclarada: true, SignPub: mesa.SignPub, EncPub: mesa.EncPub}
+	unsigned, err := a.marshalUnsigned()
+	if err != nil {
+		t.Fatal(err)
+	}
+	unsigned[5] |= 0xF8 // state_ver (4B) + election_status (1B) → estado_flags
+	sig := signWithDomain(mesa.SignPriv, DomainAnuncio, unsigned)
+	got, err := UnmarshalAnuncioMesa(append(unsigned, sig[:]...), &mesa.SignPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.AberturaDeclarada || got.SolicitacoesAbertas || got.ForaDoRolPedeUnidade {
+		t.Fatalf("bits reservados mudaram o estado: %+v", got)
+	}
+}

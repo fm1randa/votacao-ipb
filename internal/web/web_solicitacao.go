@@ -93,13 +93,25 @@ func solicitacaoResgate(r *http.Request) string {
 	return ""
 }
 
+// semSessaoDeVotante diz para onde vai o aparelho sem Token válido: quem pediu
+// acesso por aqui volta à espera (ex.: a Mesa desfez a aprovação e o Token
+// deixou de valer); os demais vão ao login do votante.
+func semSessaoDeVotante(r *http.Request) string {
+	if solicitacaoResgate(r) != "" {
+		return "/delegado/aguardando"
+	}
+	return "/delegado/login"
+}
+
 func limparCookieSolicitacao(w http.ResponseWriter) {
 	http.SetCookie(w, &http.Cookie{Name: solicitacaoCookie, Value: "", Path: "/", MaxAge: -1})
 }
 
 // aguardando é a tela de espera; sobrevive a recarregar porque o estado vive no
 // store, achado pela credencial de resgate do cookie. Aprovada, resgata o Token
-// (uma vez), grava a sessão de votante e mostra o Token.
+// (uma vez), grava a sessão de votante e mostra o Token. O cookie de resgate
+// continua depois do resgate: se a Mesa desfizer a aprovação, o aparelho volta
+// a acompanhar a Solicitação e recebe o Token de uma nova aprovação.
 func (s *Server) aguardando(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	resgate := solicitacaoResgate(r)
@@ -123,7 +135,6 @@ func (s *Server) aguardando(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case res.Status == store.SolicitacaoAprovada && res.Token != "":
-		limparCookieSolicitacao(w)
 		http.SetCookie(w, &http.Cookie{
 			Name: delegadoCookie, Value: res.Token, Path: "/", HttpOnly: true,
 			MaxAge: int(12 * time.Hour / time.Second),
@@ -131,11 +142,16 @@ func (s *Server) aguardando(w http.ResponseWriter, r *http.Request) {
 		s.render(w, "acesso_aprovado.html", map[string]any{"Token": res.Token})
 	case res.Status == store.SolicitacaoRecusada:
 		// Recusada: avisa e libera o celular para uma nova Solicitação.
+		if res.Motivo == store.MotivoCredenciadoPelaMesa {
+			// Credenciado à mão pela Mesa: não é recusa. O cookie fica — se a
+			// Mesa desfizer o Credenciamento, a Solicitação volta a pendente.
+			s.render(w, "aguardando.html", map[string]any{"Status": store.MotivoCredenciadoPelaMesa})
+			return
+		}
 		limparCookieSolicitacao(w)
 		s.render(w, "aguardando.html", map[string]any{"Status": res.Status})
 	case res.Status == store.SolicitacaoAprovada:
 		// Já resgatado: a sessão de votante já existe (ou procure a Mesa).
-		limparCookieSolicitacao(w)
 		if s.requireDelegado(ctx, r) != "" {
 			http.Redirect(w, r, "/delegado", http.StatusSeeOther)
 			return

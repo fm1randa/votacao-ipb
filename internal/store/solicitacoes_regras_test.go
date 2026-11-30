@@ -95,8 +95,12 @@ func TestSolicitacao_CredenciarManualResolveAPendenteSemSegundoToken(t *testing.
 	if q, _ := st.Quorum(ctx, cong); q.TokensEntregues != 1 {
 		t.Fatalf("só um Token pode ter sido entregue, vieram %d", q.TokensEntregues)
 	}
-	if r, _ := st.ResgatarSolicitacao(ctx, resgate); r.Status != SolicitacaoRecusada || r.Token != "" {
-		t.Fatalf("quem pediu vê recusada (procure a Mesa): %+v", r)
+	r, _ := st.ResgatarSolicitacao(ctx, resgate)
+	if r.Status != SolicitacaoRecusada || r.Motivo != MotivoCredenciadoPelaMesa || r.Token != "" {
+		t.Fatalf("quem pediu vê que já foi credenciado pela Mesa (sem Token): %+v", r)
+	}
+	if res, _ := st.ResumoSolicitacoes(ctx, cong); res.Recusadas != 0 {
+		t.Fatalf("Credenciamento manual não é recusa no relatório/ata: %+v", res)
 	}
 	// Desfazer o Credenciamento manual devolve a Solicitação à fila.
 	must(t, st.UndoLast(ctx))
@@ -392,6 +396,11 @@ func TestSolicitacao_ResumoParaORelatorio(t *testing.T) {
 	must(t, st.AprovarSolicitacao(ctx, pend[0].ID))
 	must(t, st.AprovarSolicitacao(ctx, pend[1].ID))
 	must(t, st.RecusarSolicitacao(ctx, pend[2].ID))
+	// Credenciado à mão enquanto pedia: resolve a Solicitação, mas não é recusa.
+	st.SolicitarAcessoPeloRol(ctx, cong, ids["Dora"])
+	if _, err := st.Credenciar(ctx, cong, ids["Dora"]); err != nil {
+		t.Fatal(err)
+	}
 	r, err := st.ResumoSolicitacoes(ctx, cong)
 	if err != nil {
 		t.Fatal(err)

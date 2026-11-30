@@ -64,6 +64,7 @@ func migrate(db *sql.DB) {
 		`ALTER TABLE local ADD COLUMN nivel INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE elector ADD COLUMN sub_local_id INTEGER REFERENCES local(id)`,
 		`ALTER TABLE position ADD COLUMN role TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE solicitacao ADD COLUMN motivo TEXT`,
 		// Backfill de role pela seq do preset antigo (Art. 26a, 6 cargos).
 		`UPDATE position SET role = CASE seq
 			WHEN 1 THEN 'presidente' WHEN 2 THEN 'vice' WHEN 3 THEN 'sec_executivo'

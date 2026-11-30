@@ -149,6 +149,9 @@ CREATE INDEX IF NOT EXISTS idx_vote_round ON vote(round_id);
 -- Solicitação de acesso (ADR-0017): pedido de credenciamento feito pelo próprio
 -- Delegado (ou Sócio Ativo) pelo celular, que a Mesa aprova ou recusa.
 -- Ciclo de vida: pendente → aprovada | recusada. Uma recusada libera o nome.
+--  * `motivo` distingue a recusa: nulo é recusa da Mesa; 'credenciado_pela_mesa'
+--    é a pendente resolvida porque a Mesa credenciou a pessoa à mão (não conta
+--    como recusa no relatório/ata).
 --  * `elector_id` aponta o nome escolhido no rol (nulo para quem está fora do rol);
 --    `nome`/`local_*`/`nascimento`/`nato` guardam os dados enviados.
 --  * `resgate_hash` = SHA-256 da credencial de resgate aleatória que só quem pediu
@@ -169,6 +172,7 @@ CREATE TABLE IF NOT EXISTS solicitacao (
                     CHECK (status IN ('pendente', 'aprovada', 'recusada')),
     criado_em       TEXT    NOT NULL DEFAULT (datetime('now')),
     resolvido_em    TEXT,
+    motivo          TEXT,
     resgate_hash    TEXT    NOT NULL UNIQUE,
     token_entregue  TEXT
 );

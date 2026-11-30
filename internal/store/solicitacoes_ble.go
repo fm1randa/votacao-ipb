@@ -51,7 +51,7 @@ func (s *Store) SolicitarAcessoForaDoRolBLE(ctx context.Context, congressID int6
 
 const selectPedidoBLE = `
 	SELECT b.pedido_id, b.solicitacao_id, b.reply_pub, COALESCE(s.status, ''),
-	       CASE WHEN s.status = 'aprovada' THEN b.token_selado END
+	       CASE WHEN s.status = '` + SolicitacaoAprovada + `' THEN b.token_selado END
 	FROM solicitacao_ble b LEFT JOIN solicitacao s ON s.id = b.solicitacao_id`
 
 func scanPedidoBLE(sc interface{ Scan(...any) error }) (PedidoBLE, error) {
@@ -77,7 +77,7 @@ func (s *Store) PedidosBLE(ctx context.Context) ([]PedidoBLE, error) {
 	if _, err := s.db.ExecContext(ctx, `
 		UPDATE solicitacao_ble SET token_selado = NULL
 		WHERE token_selado IS NOT NULL AND NOT EXISTS (
-			SELECT 1 FROM solicitacao s WHERE s.id = solicitacao_id AND s.status = 'aprovada')`); err != nil {
+			SELECT 1 FROM solicitacao s WHERE s.id = solicitacao_id AND s.status = '`+SolicitacaoAprovada+`')`); err != nil {
 		return nil, err
 	}
 	rows, err := s.db.QueryContext(ctx, selectPedidoBLE+` ORDER BY b.pedido_id`)
@@ -110,7 +110,7 @@ func (s *Store) EntregarTokenBLE(ctx context.Context, pedidoID []byte, selar fun
 	var token sql.NullString
 	err = tx.QueryRowContext(ctx, `
 		SELECT s.id, s.token_entregue FROM solicitacao_ble b JOIN solicitacao s ON s.id = b.solicitacao_id
-		WHERE b.pedido_id = ? AND s.status = 'aprovada'`, pedidoID).Scan(&solID, &token)
+		WHERE b.pedido_id = ? AND s.status = '`+SolicitacaoAprovada+`'`, pedidoID).Scan(&solID, &token)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && !token.Valid) {
 		return false, nil
 	}

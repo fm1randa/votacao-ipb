@@ -197,6 +197,8 @@ func (s *Session) Dispatch(rawJSON string) ActionResult {
 		Ref        string  `json:"ref"`
 		Addr       string  `json:"addr"`
 		Host       string  `json:"host"`
+		// OffsetSegundos: deslocamento do fuso do aparelho em relação ao UTC.
+		OffsetSegundos int `json:"offset_segundos"`
 	}
 	if err := json.Unmarshal([]byte(rawJSON), &req); err != nil {
 		s.mu.Lock()
@@ -205,6 +207,11 @@ func (s *Session) Dispatch(rawJSON string) ActionResult {
 	}
 
 	switch req.Cmd {
+	case "definir_fuso_horario":
+		definirFusoHorario(req.OffsetSegundos)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.okResultLocked(nil)
 	case "list_elections":
 		return s.ListElections(req.DataDir)
 	case "create_election":
@@ -1011,4 +1018,12 @@ func terminologiaPara(ambito, sociedade string) TerminologiaSnapshot {
 			UsaUnidades:    true,
 		}
 	}
+}
+
+// definirFusoHorario põe a hora local do motor no fuso do aparelho. O Go no
+// Android não acha o fuso sozinho (fica em UTC), e os horários mostrados à Mesa
+// (fila, alertas, "credenciado por Solicitação às HH:MM") saem em hora local.
+// O app chama uma vez ao iniciar, antes de abrir a Sessão.
+func definirFusoHorario(offsetSegundos int) {
+	time.Local = time.FixedZone("local", offsetSegundos)
 }
