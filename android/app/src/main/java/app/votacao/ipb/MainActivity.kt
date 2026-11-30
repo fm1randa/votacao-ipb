@@ -158,6 +158,7 @@ class MainActivity : AppCompatActivity() {
         val uri = intent.getStringExtra("auto_uri") ?: ""
         val dup = intent.getBooleanExtra("auto_dup_test", false)
         val closeAfter = intent.getIntExtra("auto_close_after", 0)
+        val sol = intent.getBooleanExtra("auto_sol", false)
         ensurePermissionsThen {
             ble.startAutomated(
                 mode = mode,
@@ -166,6 +167,7 @@ class MainActivity : AppCompatActivity() {
                 pairingUri = uri,
                 dupTest = dup,
                 closeAfter = closeAfter,
+                sol = sol,
             )
         }
     }

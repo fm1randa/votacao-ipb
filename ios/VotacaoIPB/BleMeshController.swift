@@ -88,6 +88,7 @@ final class BleMeshController {
         self.autoToken = env["SPIKE_AUTO_TOKEN"] ?? ""
         self.autoDupTest = env["SPIKE_AUTO_DUP_TEST"] == "1" || env["SPIKE_AUTO_DUP_TEST"] == "true"
         self.autoCloseAfter = Int(env["SPIKE_AUTO_CLOSE_AFTER"] ?? "0") ?? 0
+        self.autoSol = env["SPIKE_AUTO_SOL"] == "1" || env["SPIKE_AUTO_SOL"] == "true"
 
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -103,6 +104,12 @@ final class BleMeshController {
             }
             if self.autoMode == "board" {
                 self.startBoard()
+                if self.state.role == "board", self.autoSol {
+                    // Dois nomes novos (sem credenciamento) para a Solicitação pelo rol.
+                    self.boardAddElector(nome: Self.solNomeRol, localNome: Self.solUnidade, nato: false, nascimento: "2000-01-01")
+                    self.boardAddElector(nome: Self.solNomeDuplicada, localNome: Self.solUnidade, nato: false, nascimento: "2000-01-01")
+                    self.boardAddElector(nome: Self.solNomeFechada, localNome: Self.solUnidade, nato: false, nascimento: "2000-01-01")
+                }
                 if self.state.role == "board", env["SPIKE_AUTO_LAN"] == "1" {
                     self.startLAN()
                 }
@@ -143,6 +150,10 @@ final class BleMeshController {
         guard !autoMode.isEmpty else { return }
 
         if autoMode == "board" {
+            if autoSol {
+                driveSolBoard()
+                return
+            }
             if autoCloseAfter > 0,
                !autoScheduledClose,
                let an = state.anuncio,
@@ -200,6 +211,11 @@ final class BleMeshController {
                 "frames_rx": Int(state.stats.framesRX),
                 "peers": state.peers.map { ["id": $0.peerID, "mtu": $0.mtu] },
             ])
+        }
+
+        if autoSol {
+            driveSolVoter()
+            return
         }
 
         if state.paired,
@@ -267,6 +283,222 @@ final class BleMeshController {
                 "frames_rx": Int(state.stats.framesRX),
                 "frames_tx": Int(state.stats.framesTX),
             ])
+        }
+    }
+
+    // MARK: - Automação E2E da Solicitação de acesso (ADR-0017)
+    // Mesa: decide a fila sozinha pelas mesmas ações da tela (solNomeRol:
+    // aprova; fora do rol: recusa o 1º pedido e aprova o 2º com os dados
+    // conferidos; outros nomes ficam pendentes) e fecha o recebimento assim que
+    // surge o alerta de tentativa duplicada.
+    // Delegado (sem Token) percorre as fases:
+    //   1 fora do rol -> RECUSADA        2 fora do rol de novo -> APROVADA, vota
+    //   3 solNomeRol -> APROVADA, vota   4 solNomeDuplicada -> fica pendente
+    //   5 solNomeDuplicada de novo, com chave nova (para a Mesa é outro
+    //     aparelho; o rol só traz quem ainda não foi credenciado) -> DUPLICADA
+    //   6 solNomeFechada, já com o recebimento fechado na Mesa -> FECHADA
+    // A fase 6 sai no mesmo instante em que a DUPLICADA chega: o pedido parte
+    // antes do ANUNCIO_MESA com o recebimento fechado e a Mesa responde FECHADA.
+    // Constantes iguais às do app Android.
+    static let solNomeRol = "Zeca Novo E2E"
+    static let solNomeDuplicada = "Teo Disputado E2E"
+    static let solNomeFechada = "Ana Tardia E2E"
+    static let solForaNome = "Visitante Fora do Rol"
+    static let solForaNascimento = "2001-05-10"
+    static let solUnidade = "IPB Central"
+    private static let solDecisao: Duration = .seconds(6)
+    private static let solPasso: Duration = .seconds(5)
+    private static let solUltimaFase = 6
+
+    private var autoSol = false
+    private var solDecididas: Set<Int64> = []
+    private var solForaDoRolVistas = 0
+    private var solRecebimentoFechado = false
+    private var solTasks: [Task<Void, Never>] = []
+    private var solFase = 0
+    private var solFaseEnviada = false
+    private var solEnviando = false
+    private var solAguardando = false
+    private var solUltimoStatus = ""
+    private var solVotoEnviado = false
+    private var solReciboLogado = false
+    private var solReciboAnterior = ""
+
+    private func cancelSolTasks() {
+        for t in solTasks { t.cancel() }
+        solTasks.removeAll()
+    }
+
+    private func solDepois(_ espera: Duration, _ bloco: @escaping @MainActor (BleMeshController) -> Void) {
+        let t = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: espera)
+            guard !Task.isCancelled, let self, self.autoSol else { return }
+            bloco(self)
+        }
+        solTasks.append(t)
+    }
+
+    private func solEvent(_ event: String, _ campos: [String: Any]) {
+        var p = campos
+        p["device"] = "ios"
+        p["event"] = event
+        emitSpikeEvent(p)
+    }
+
+    private func driveSolBoard() {
+        guard let b = state.board else { return }
+        for sol in b.solicitacoes where !solDecididas.contains(sol.id) {
+            solDecididas.insert(sol.id)
+            var foraIdx = 0
+            if !sol.noRol {
+                solForaDoRolVistas += 1
+                foraIdx = solForaDoRolVistas
+            }
+            solEvent("SOL_MESA_PENDENTE", [
+                "id": sol.id, "nome": sol.nome, "no_rol": sol.noRol, "pendentes": b.solicitacoes.count,
+            ])
+            if sol.noRol && sol.nome != Self.solNomeRol { continue } // fica pendente
+            solDepois(Self.solDecisao) { c in
+                guard c.state.role == "board" else { return }
+                let acao: String
+                if sol.noRol {
+                    c.boardAprovarSolicitacao(id: sol.id)
+                    acao = "aprovada"
+                } else if foraIdx == 1 {
+                    c.boardRecusarSolicitacao(id: sol.id)
+                    acao = "recusada"
+                } else {
+                    c.boardAprovarSolicitacaoEditada(
+                        id: sol.id, nome: sol.nome, localNome: sol.localNome,
+                        nascimento: sol.nascimento, nato: sol.nato
+                    )
+                    acao = "aprovada"
+                }
+                let r = c.state.board?.resumoSolicitacoes
+                c.solEvent("SOL_MESA_DECIDIU", [
+                    "id": sol.id, "nome": sol.nome, "acao": acao,
+                    "ok": c.lastError == nil, "error": c.lastError ?? "",
+                    "credenciados": r?.credenciados ?? -1, "recusadas": r?.recusadas ?? -1,
+                ])
+            }
+        }
+        if !solRecebimentoFechado, let al = b.alertasSolicitacao.first {
+            solRecebimentoFechado = true
+            solEvent("SOL_MESA_ALERTA", ["nome": al.nome])
+            boardDefinirRecebimentoSolicitacoes(aberto: false)
+            solEvent("SOL_MESA_RECEBIMENTO_FECHADO", [
+                "ok": lastError == nil, "error": lastError ?? "",
+                "abertas": state.board?.solicitacoesAbertas ?? true,
+            ])
+        }
+    }
+
+    private func driveSolVoter() {
+        guard state.paired, !solEnviando, !solAguardando, solFase <= Self.solUltimaFase, let an = state.anuncio else { return }
+        let rol = state.rol ?? []
+        if solFase == 0 {
+            let nomes = [Self.solNomeRol, Self.solNomeDuplicada, Self.solNomeFechada]
+            guard nomes.allSatisfy({ n in rol.contains(where: { $0.nome == n }) }) else { return }
+            solEvent("SOL_ROL_RECEBIDO", ["rol_count": rol.count])
+            solFase = 1
+        }
+        if !solFaseEnviada {
+            solFaseEnviada = true
+            solUltimoStatus = ""
+            solVotoEnviado = false
+            solReciboLogado = false
+            let abertas = an.solicitacoesAbertas ?? true
+            solEnviando = true
+            if solFase <= 2 {
+                voterSolicitarAcessoForaDoRol(
+                    nome: Self.solForaNome, localNome: Self.solUnidade,
+                    nascimento: Self.solForaNascimento, nato: false
+                )
+            } else {
+                let nome: String
+                switch solFase {
+                case 3: nome = Self.solNomeRol
+                case 4, 5: nome = Self.solNomeDuplicada
+                default: nome = Self.solNomeFechada
+                }
+                if let n = (state.rol ?? []).first(where: { $0.nome == nome }) {
+                    voterSolicitarAcesso(electorID: n.electorID)
+                } else {
+                    lastError = "\(nome) não está no rol recebido"
+                }
+            }
+            solEnviando = false
+            let err = lastError ?? ""
+            solEvent("SOL_PEDIDO_ENVIADO", [
+                "fase": solFase, "ok": err.isEmpty, "error": err, "anuncio_abertas": abertas,
+            ])
+            if !err.isEmpty {
+                // Bloqueio no próprio aparelho (ex.: o anúncio já mostra o recebimento fechado).
+                solEvent("SOL_STATUS", ["fase": solFase, "status": "bloqueio_local", "error": err])
+                solAvancar()
+                return
+            }
+        }
+        guard let sol = state.solicitacao else { return }
+        let token = sol.token ?? ""
+        if sol.status != solUltimoStatus {
+            solUltimoStatus = sol.status
+            solEvent("SOL_STATUS", [
+                "fase": solFase, "status": sol.status, "nome": sol.nome,
+                "fora_do_rol": sol.foraDoRol, "attempts": sol.attempts, "token_len": token.count,
+            ])
+        }
+        if sol.status == "enviando" { return }
+        if sol.status == "pendente" {
+            if solFase == 4 { solAvancar() }
+            return
+        }
+        if sol.status == "aprovada" {
+            guard token.count == 4 else { return }
+            if !solVotoEnviado {
+                guard let ced = state.cedula, an.electionStatus == 1, let alvo = ced.votaveis.first else { return }
+                solVotoEnviado = true
+                solReciboAnterior = state.voteTracker?.receiptID ?? ""
+                solEvent("VOTE_SENT", [
+                    "phase": "sol\(solFase)", "round_id": Int(ced.roundID), "votee_id": Int(alvo.electorID),
+                ])
+                solEnviando = true
+                castVote(token: token, kind: 1, voteeID: alvo.electorID)
+                solEnviando = false
+                return
+            }
+            guard let tr = state.voteTracker, !tr.pending, tr.receiptID != solReciboAnterior else { return }
+            if !solReciboLogado {
+                solReciboLogado = true
+                solEvent("RECEIPT", [
+                    "phase": "sol\(solFase)", "status": tr.statusText,
+                    "latency_ms": Int(tr.latencyMS), "attempts": tr.attempts,
+                ])
+            }
+        }
+        solAvancar()
+    }
+
+    private func solAvancar() {
+        let fase = solFase
+        let proxima: (BleMeshController) -> Void = { c in
+            c.solFase = fase + 1
+            c.solFaseEnviada = false
+            if c.solFase > Self.solUltimaFase {
+                c.solEvent("SOL_FIM", ["frames_rx": Int(c.state.stats.framesRX)])
+            }
+        }
+        if fase == 5 {
+            // Sem pausa: o pedido da fase 6 precisa sair antes do anúncio de recebimento fechado.
+            proxima(self)
+            driveSolVoter()
+            return
+        }
+        solAguardando = true
+        solDepois(Self.solPasso) { c in
+            c.solAguardando = false
+            proxima(c)
+            c.driveSolVoter()
         }
     }
 
@@ -578,6 +810,7 @@ final class BleMeshController {
     }
 
     func stop() {
+        cancelSolTasks()
         restauracaoTentada = false
         autoCloseTask?.cancel()
         autoCloseTask = nil

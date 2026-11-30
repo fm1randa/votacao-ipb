@@ -58,6 +58,17 @@ class BleMeshManager(
         private val CHAR_TX_UUID = UUID.fromString("1B0B0002-766F-7461-6361-6F2D69706231")
         private val CHAR_RX_UUID = UUID.fromString("1B0B0003-766F-7461-6361-6F2D69706231")
         private val CCCD_UUID    = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+
+        // Automação E2E da Solicitação de acesso (iguais no app iOS).
+        private const val SOL_NOME_ROL = "Zeca Novo E2E"
+        private const val SOL_NOME_DUPLICADA = "Teo Disputado E2E"
+        private const val SOL_NOME_FECHADA = "Ana Tardia E2E"
+        private const val SOL_FORA_NOME = "Visitante Fora do Rol"
+        private const val SOL_FORA_NASCIMENTO = "2001-05-10"
+        private const val SOL_UNIDADE = "IPB Central"
+        private const val SOL_DECISAO_MS = 6000L
+        private const val SOL_PASSO_MS = 5000L
+        private const val SOL_ULTIMA_FASE = 6
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -142,9 +153,11 @@ class BleMeshManager(
         pairingUri: String = "",
         dupTest: Boolean = false,
         closeAfter: Int = 0,
+        sol: Boolean = false,
     ) {
         stop()
         autoMode = mode
+        resetSolAutomation(sol)
         autoExpectedSas = expectedSas
         autoToken = token
         autoDupTest = dupTest
@@ -171,6 +184,12 @@ class BleMeshManager(
 
         if (mode == "board") {
             startBoard()
+            if (state.role == "board" && autoSol) {
+                // Dois nomes novos (sem credenciamento) para a Solicitação pelo rol.
+                boardAddElector(SOL_NOME_ROL, SOL_UNIDADE, false, "2000-01-01")
+                boardAddElector(SOL_NOME_DUPLICADA, SOL_UNIDADE, false, "2000-01-01")
+                boardAddElector(SOL_NOME_FECHADA, SOL_UNIDADE, false, "2000-01-01")
+            }
             if (state.role == "board") {
                 val toks = JSONArray()
                 for (t in state.spikeTokens) toks.put(t.token)
@@ -209,6 +228,10 @@ class BleMeshManager(
         if (autoMode.isEmpty()) return
 
         if (autoMode == "board") {
+            if (autoSol) {
+                driveSolBoard()
+                return
+            }
             val an = state.anuncio
             if (autoCloseAfter > 0 && !autoScheduledClose && an != null &&
                 an.electionStatus == 1 && an.votaramCount >= autoCloseAfter
@@ -267,6 +290,11 @@ class BleMeshManager(
                 put("frames_rx", state.stats.framesRx)
                 put("peers", peersJson())
             })
+        }
+
+        if (autoSol) {
+            driveSolVoter()
+            return
         }
 
         if (state.paired && ced != null && state.anuncio?.electionStatus == 1 &&
@@ -335,6 +363,240 @@ class BleMeshManager(
                 put("frames_rx", state.stats.framesRx)
                 put("frames_tx", state.stats.framesTx)
             })
+        }
+    }
+
+    // --- Automação E2E da Solicitação de acesso (ADR-0017) ---
+    // Mesa: decide a fila sozinha pelas mesmas ações da tela (SOL_NOME_ROL:
+    // aprova; fora do rol: recusa o 1º pedido e aprova o 2º com os dados
+    // conferidos; outros nomes ficam pendentes) e fecha o recebimento assim que
+    // surge o alerta de tentativa duplicada.
+    // Delegado (sem Token) percorre as fases:
+    //   1 fora do rol -> RECUSADA        2 fora do rol de novo -> APROVADA, vota
+    //   3 SOL_NOME_ROL -> APROVADA, vota 4 SOL_NOME_DUPLICADA -> fica pendente
+    //   5 SOL_NOME_DUPLICADA de novo, com chave nova (para a Mesa é outro
+    //     aparelho; o rol só traz quem ainda não foi credenciado) -> DUPLICADA
+    //   6 SOL_NOME_FECHADA, já com o recebimento fechado na Mesa -> FECHADA
+    // A fase 6 sai no mesmo instante em que a DUPLICADA chega: o pedido parte
+    // antes do ANUNCIO_MESA com o recebimento fechado e a Mesa responde FECHADA.
+    private var autoSol = false
+    private val solDecididas = HashSet<Long>()
+    private var solForaDoRolVistas = 0
+    private var solRecebimentoFechado = false
+    private val solRunnables = mutableListOf<Runnable>()
+    private var solFase = 0
+    private var solFaseEnviada = false
+    private var solEnviando = false
+    private var solAguardando = false
+    private var solUltimoStatus = ""
+    private var solVotoEnviado = false
+    private var solReciboLogado = false
+    private var solReciboAnterior = ""
+
+    private fun resetSolAutomation(sol: Boolean) {
+        cancelSolRunnables()
+        autoSol = sol
+        solDecididas.clear()
+        solForaDoRolVistas = 0
+        solRecebimentoFechado = false
+        solFase = 0
+        solFaseEnviada = false
+        solEnviando = false
+        solAguardando = false
+        solUltimoStatus = ""
+        solVotoEnviado = false
+        solReciboLogado = false
+        solReciboAnterior = ""
+    }
+
+    private fun cancelSolRunnables() {
+        for (r in solRunnables) mainHandler.removeCallbacks(r)
+        solRunnables.clear()
+    }
+
+    private fun solPost(delayMs: Long, block: () -> Unit) {
+        lateinit var r: Runnable
+        r = Runnable {
+            solRunnables.remove(r)
+            if (autoSol) block()
+        }
+        solRunnables.add(r)
+        mainHandler.postDelayed(r, delayMs)
+    }
+
+    private fun solEvent(event: String, fill: JSONObject.() -> Unit) {
+        emitSpikeEvent(JSONObject().apply {
+            put("device", "android")
+            put("event", event)
+            fill()
+        })
+    }
+
+    private fun driveSolBoard() {
+        val b = state.board ?: return
+        for (sol in b.solicitacoes) {
+            if (!solDecididas.add(sol.id)) continue
+            val foraIdx = if (sol.noRol) 0 else ++solForaDoRolVistas
+            solEvent("SOL_MESA_PENDENTE") {
+                put("id", sol.id)
+                put("nome", sol.nome)
+                put("no_rol", sol.noRol)
+                put("pendentes", b.solicitacoes.size)
+            }
+            if (sol.noRol && sol.nome != SOL_NOME_ROL) continue // fica pendente
+            solPost(SOL_DECISAO_MS) {
+                if (state.role != "board") return@solPost
+                val acao = when {
+                    sol.noRol -> {
+                        boardAprovarSolicitacao(sol.id)
+                        "aprovada"
+                    }
+                    foraIdx == 1 -> {
+                        boardRecusarSolicitacao(sol.id)
+                        "recusada"
+                    }
+                    else -> {
+                        boardAprovarSolicitacaoEditada(sol.id, sol.nome, sol.localNome, sol.nascimento, sol.nato)
+                        "aprovada"
+                    }
+                }
+                val r = state.board?.resumoSolicitacoes
+                solEvent("SOL_MESA_DECIDIU") {
+                    put("id", sol.id)
+                    put("nome", sol.nome)
+                    put("acao", acao)
+                    put("ok", lastError.isEmpty())
+                    put("error", lastError)
+                    put("credenciados", r?.credenciados ?: -1)
+                    put("recusadas", r?.recusadas ?: -1)
+                }
+            }
+        }
+        if (!solRecebimentoFechado && b.alertasSolicitacao.isNotEmpty()) {
+            solRecebimentoFechado = true
+            solEvent("SOL_MESA_ALERTA") { put("nome", b.alertasSolicitacao.first().nome) }
+            boardDefinirRecebimentoSolicitacoes(false)
+            solEvent("SOL_MESA_RECEBIMENTO_FECHADO") {
+                put("ok", lastError.isEmpty())
+                put("error", lastError)
+                put("abertas", state.board?.solicitacoesAbertas ?: true)
+            }
+        }
+    }
+
+    private fun driveSolVoter() {
+        if (!state.paired || solEnviando || solAguardando || solFase > SOL_ULTIMA_FASE) return
+        val an = state.anuncio ?: return
+        if (solFase == 0) {
+            if (listOf(SOL_NOME_ROL, SOL_NOME_DUPLICADA, SOL_NOME_FECHADA).any { n -> state.rol.none { it.nome == n } }) return
+            solEvent("SOL_ROL_RECEBIDO") { put("rol_count", state.rol.size) }
+            solFase = 1
+        }
+        if (!solFaseEnviada) {
+            solFaseEnviada = true
+            solUltimoStatus = ""
+            solVotoEnviado = false
+            solReciboLogado = false
+            val abertas = an.solicitacoesAbertas
+            solEnviando = true
+            if (solFase <= 2) {
+                voterSolicitarAcessoForaDoRol(SOL_FORA_NOME, SOL_UNIDADE, SOL_FORA_NASCIMENTO, false)
+            } else {
+                val nome = when (solFase) {
+                    3 -> SOL_NOME_ROL
+                    4, 5 -> SOL_NOME_DUPLICADA
+                    else -> SOL_NOME_FECHADA
+                }
+                val alvo = state.rol.firstOrNull { it.nome == nome }
+                if (alvo != null) voterSolicitarAcesso(alvo.electorId) else lastError = "$nome não está no rol recebido"
+            }
+            solEnviando = false
+            val err = lastError
+            solEvent("SOL_PEDIDO_ENVIADO") {
+                put("fase", solFase)
+                put("ok", err.isEmpty())
+                put("error", err)
+                put("anuncio_abertas", abertas)
+            }
+            if (err.isNotEmpty()) {
+                // Bloqueio no próprio aparelho (ex.: o anúncio já mostra o recebimento fechado).
+                solEvent("SOL_STATUS") {
+                    put("fase", solFase)
+                    put("status", "bloqueio_local")
+                    put("error", err)
+                }
+                solAvancar()
+                return
+            }
+        }
+        val sol = state.solicitacao ?: return
+        if (sol.status != solUltimoStatus) {
+            solUltimoStatus = sol.status
+            solEvent("SOL_STATUS") {
+                put("fase", solFase)
+                put("status", sol.status)
+                put("nome", sol.nome)
+                put("fora_do_rol", sol.foraDoRol)
+                put("attempts", sol.attempts)
+                put("token_len", sol.token.length)
+            }
+        }
+        if (sol.status == "enviando") return
+        if (sol.status == "pendente") {
+            if (solFase == 4) solAvancar()
+            return
+        }
+        if (sol.status == "aprovada") {
+            if (sol.token.length != 4) return
+            if (!solVotoEnviado) {
+                val ced = state.cedula ?: return
+                if (an.electionStatus != 1 || ced.votaveis.isEmpty()) return
+                solVotoEnviado = true
+                solReciboAnterior = state.voteTracker?.receiptId ?: ""
+                val alvo = ced.votaveis.first()
+                solEvent("VOTE_SENT") {
+                    put("phase", "sol$solFase")
+                    put("round_id", ced.roundId)
+                    put("votee_id", alvo.electorId)
+                }
+                solEnviando = true
+                castVote(sol.token, 1, alvo.electorId.toInt())
+                solEnviando = false
+                return
+            }
+            val tr = state.voteTracker ?: return
+            if (tr.pending || tr.receiptId == solReciboAnterior) return
+            if (!solReciboLogado) {
+                solReciboLogado = true
+                solEvent("RECEIPT") {
+                    put("phase", "sol$solFase")
+                    put("status", tr.statusText)
+                    put("latency_ms", tr.latencyMs)
+                    put("attempts", tr.attempts)
+                }
+            }
+        }
+        solAvancar()
+    }
+
+    private fun solAvancar() {
+        val fase = solFase
+        val proxima = {
+            solFase = fase + 1
+            solFaseEnviada = false
+            if (solFase > SOL_ULTIMA_FASE) solEvent("SOL_FIM") { put("frames_rx", state.stats.framesRx) }
+        }
+        if (fase == 5) {
+            // Sem pausa: o pedido da fase 6 precisa sair antes do anúncio de recebimento fechado.
+            proxima()
+            driveSolVoter()
+            return
+        }
+        solAguardando = true
+        solPost(SOL_PASSO_MS) {
+            solAguardando = false
+            proxima()
+            driveSolVoter()
         }
     }
 
@@ -614,6 +876,7 @@ class BleMeshManager(
     }
 
     fun stop() {
+        cancelSolRunnables()
         autoCloseRunnable?.let { mainHandler.removeCallbacks(it) }
         autoCloseRunnable = null
         autoMode = ""
