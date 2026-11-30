@@ -62,6 +62,15 @@ GTSI: "Verificação de Poderes". Só existe nos Âmbitos federados; no local, o
 equivalente é a **Chamada**.
 _Avoid_: Check-in, login.
 
+**Solicitação de acesso**:
+O pedido que o próprio Delegado (ou Sócio Ativo, no Âmbito local) faz pelo
+celular para ser credenciado: escolhe seu nome no rol ou, se não estiver nele,
+informa nome, UMP Local, nascimento e se é Nato (declaração que a Mesa confere
+ao aprovar). Não credencia nada sozinha — o Credenciamento (ou a
+Chamada) só acontece quando a Mesa a **aprova**, e então o Token vai direto ao
+celular de quem pediu, sem passar pela Mesa. Uma por nome do rol.
+_Avoid_: Autocredenciamento, auto-cadastro (o Credenciamento é sempre ato da Mesa).
+
 **Presença**:
 O registro público de que um Delegado compareceu (equivale ao Livro de Presença).
 Base do Quórum e da Reconciliação. Conta pessoas, não Tokens.
