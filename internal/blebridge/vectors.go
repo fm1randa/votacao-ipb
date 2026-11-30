@@ -2,6 +2,7 @@ package blebridge
 
 import (
 	"bytes"
+	"crypto/ecdh"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -64,6 +65,19 @@ type vectorDoc struct {
 	PedidoSync struct {
 		PacketHex string `json:"packet_hex"`
 	} `json:"pedido_sync"`
+	SolicitacaoAcesso struct {
+		ElectorID    uint32 `json:"elector_id"`
+		ReplySeedHex string `json:"reply_seed_hex"`
+		PedidoIDHex  string `json:"pedido_id_hex"`
+		PacketHex    string `json:"packet_hex"`
+	} `json:"solicitacao_acesso"`
+	RespostaSolicitacao struct {
+		Token     string `json:"token"`
+		PacketHex string `json:"packet_hex"`
+	} `json:"resposta_solicitacao"`
+	Rol struct {
+		PacketHex string `json:"packet_hex"`
+	} `json:"rol"`
 }
 
 // VerifyVectorsJSON valida todos os vetores criptográficos e de fragmentação
@@ -214,6 +228,50 @@ func VerifyVectorsJSON(raw []byte) VectorCheckResult {
 	}
 	checks = append(checks, "RECIBOS + RESULTADO (deflate) + PEDIDO_SYNC OK")
 
+	// 6. SOLICITACAO_ACESSO (E2EE) aberta pela Mesa.
+	solRaw, _ := hex.DecodeString(doc.SolicitacaoAcesso.PacketHex)
+	solPkt, err := bleproto.DecodePacket(solRaw)
+	if err != nil {
+		return VectorCheckResult{OK: false, Error: err.Error()}
+	}
+	ped, err := bleproto.OpenSolicitacaoAcesso(keys, solPkt)
+	pid := bleproto.PedidoID(ped.PedidoNonce)
+	if err != nil || ped.ElectorID != doc.SolicitacaoAcesso.ElectorID || hex.EncodeToString(pid[:]) != doc.SolicitacaoAcesso.PedidoIDHex {
+		return VectorCheckResult{OK: false, Error: "SOLICITACAO_ACESSO divergente"}
+	}
+	checks = append(checks, "SOLICITACAO_ACESSO (107B E2EE) OK")
+
+	// 7. RESPOSTA_SOLICITACAO assinada + Token selado; ROL assinado (deflate).
+	respRaw, _ := hex.DecodeString(doc.RespostaSolicitacao.PacketHex)
+	respPkt, err := bleproto.DecodePacket(respRaw)
+	if err != nil {
+		return VectorCheckResult{OK: false, Error: err.Error()}
+	}
+	resp, err := bleproto.UnmarshalRespostaSolicitacao(respPkt.Payload, keys.SignPub)
+	if err != nil {
+		return VectorCheckResult{OK: false, Error: fmt.Sprintf("RESPOSTA_SOLICITACAO: %v", err)}
+	}
+	replySeed, err := decodeHex32(doc.SolicitacaoAcesso.ReplySeedHex)
+	if err != nil {
+		return VectorCheckResult{OK: false, Error: err.Error()}
+	}
+	replyPriv, err := ecdh.X25519().NewPrivateKey(replySeed[:])
+	if err != nil {
+		return VectorCheckResult{OK: false, Error: err.Error()}
+	}
+	if tok, err := resp.AbrirToken(replyPriv, keys.ElectionID); err != nil || tok != doc.RespostaSolicitacao.Token {
+		return VectorCheckResult{OK: false, Error: "Token selado da RESPOSTA_SOLICITACAO divergente"}
+	}
+	rolRaw, _ := hex.DecodeString(doc.Rol.PacketHex)
+	rolPkt, err := bleproto.DecodePacket(rolRaw)
+	if err != nil {
+		return VectorCheckResult{OK: false, Error: err.Error()}
+	}
+	if _, err := bleproto.UnmarshalRol(rolPkt.Payload, keys.SignPub); err != nil {
+		return VectorCheckResult{OK: false, Error: fmt.Sprintf("ROL: %v", err)}
+	}
+	checks = append(checks, "RESPOSTA_SOLICITACAO + Token selado + ROL OK")
+
 	return VectorCheckResult{OK: true, Checks: checks}
 }
 
@@ -296,5 +354,23 @@ const embeddedVectorsV1JSON = `{
   },
   "pedido_sync": {
     "packet_hex": "01060100309a5f7038ea7e945652aabbccdd0102030400000004261de0f90000000300000001"
+  },
+  "solicitacao_acesso": {
+    "elector_id": 3,
+    "reply_seed_hex": "d0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeef",
+    "reply_pub_hex": "6b3ee67463583cbe3dc08fe9d0765c2666ff5210dd527c9d8705e44927c80d55",
+    "pedido_nonce_hex": "2122232425262728",
+    "pedido_id_hex": "0cf0e13c4c43e605",
+    "ephemeral_seed_hex": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+    "packet_hex": "01080500309a5f7009d9502df47ddc2cca31e8e43bbd91dff7e475cca3347eb478107d5bd765aba4ae4a30c35d44c425e56d8b92cffe5eaed3c4d813e0928c0ecbce2552df9361bd7f631ed19df1ca37bc4b11327d28cc793e745da402e393dc483de9c607fd48ddff706b"
+  },
+  "resposta_solicitacao": {
+    "seq": 2,
+    "token": "K7M9",
+    "ephemeral_seed_hex": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+    "packet_hex": "01090500309a5f7062bddbd0249d0cf0e13c4c43e6050000000201358072d6365880d1aeea329adf9121383851ed21a28e3b75e965d0d2cd166254b4dab4f3bd2c6a75725a44e1e6dc5cd9b47b5bfebe30167a021f3c9080aefe9ceb4c4fcb9e8c6856856364c3b4772f9aadfba91fba7e64da72b4002483fb3496a10659e0efec05fa694483687ef0d84a4a2f929908a43eb7021b3408"
+  },
+  "rol": {
+    "packet_hex": "010a0500309a5f7046ad52a14801000000010002000000030c4361696f20506572656972610b4950422043656e7472616c000000040b446f7261204d656e6465730b495042204a617264696e73d60b39ceeb901dededd2070c56e1dd9bd63a5289d77a19616c8702a1340751fb7ff35345730bffe0a592b8bd79f630f747e1b59978607b824f4dd22cbb8b6c08"
   }
 }`

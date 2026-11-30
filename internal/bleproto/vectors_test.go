@@ -2,6 +2,7 @@ package bleproto
 
 import (
 	"bytes"
+	"crypto/ecdh"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
@@ -67,16 +68,37 @@ type VectorSuiteV1 struct {
 	PedidoSync struct {
 		PacketHex string `json:"packet_hex"`
 	} `json:"pedido_sync"`
+	SolicitacaoAcesso struct {
+		ElectorID      uint32 `json:"elector_id"`
+		ReplySeedHex   string `json:"reply_seed_hex"`
+		ReplyPubHex    string `json:"reply_pub_hex"`
+		PedidoNonceHex string `json:"pedido_nonce_hex"`
+		PedidoIDHex    string `json:"pedido_id_hex"`
+		EphSeedHex     string `json:"ephemeral_seed_hex"`
+		PacketHex      string `json:"packet_hex"`
+	} `json:"solicitacao_acesso"`
+	RespostaSolicitacao struct {
+		Seq        uint32 `json:"seq"`
+		Token      string `json:"token"`
+		EphSeedHex string `json:"ephemeral_seed_hex"`
+		PacketHex  string `json:"packet_hex"`
+	} `json:"resposta_solicitacao"`
+	Rol struct {
+		PacketHex string `json:"packet_hex"`
+	} `json:"rol"`
 }
 
 func buildCanonicalVectors(t *testing.T) VectorSuiteV1 {
 	t.Helper()
-	var signSeed, encSeed, voteEphSeed, tokEphSeed [32]byte
+	var signSeed, encSeed, voteEphSeed, tokEphSeed, solEphSeed, replySeed, respEphSeed [32]byte
 	for i := 0; i < 32; i++ {
 		signSeed[i] = byte(0x10 + i)
 		encSeed[i] = byte(0x40 + i)
 		voteEphSeed[i] = byte(0x70 + i)
 		tokEphSeed[i] = byte(0xA0 + i)
+		solEphSeed[i] = byte(0xC0 + i)
+		replySeed[i] = byte(0xD0 + i)
+		respEphSeed[i] = byte(0x20 + i)
 	}
 	keys, err := BoardKeysFromSeeds(signSeed, encSeed)
 	if err != nil {
@@ -274,6 +296,67 @@ func buildCanonicalVectors(t *testing.T) VectorSuiteV1 {
 	}
 	v.PedidoSync.PacketHex = hex.EncodeToString(psRaw)
 
+	// SOLICITACAO_ACESSO
+	replyPriv, err := ecdh.X25519().NewPrivateKey(replySeed[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replyPub [32]byte
+	copy(replyPub[:], replyPriv.PublicKey().Bytes())
+	pedNonce := [8]byte{0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28}
+	pid := PedidoID(pedNonce)
+	solPkt, err := SealSolicitacaoAcessoDeterministic(keys.ElectionID, keys.EncPub, solEphSeed, SolicitacaoAcessoPayload{
+		ElectorID:   3,
+		ReplyPub:    replyPub,
+		PedidoNonce: pedNonce,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	solRaw, err := solPkt.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.SolicitacaoAcesso.ElectorID = 3
+	v.SolicitacaoAcesso.ReplySeedHex = hex.EncodeToString(replySeed[:])
+	v.SolicitacaoAcesso.ReplyPubHex = hex.EncodeToString(replyPub[:])
+	v.SolicitacaoAcesso.PedidoNonceHex = hex.EncodeToString(pedNonce[:])
+	v.SolicitacaoAcesso.PedidoIDHex = hex.EncodeToString(pid[:])
+	v.SolicitacaoAcesso.EphSeedHex = hex.EncodeToString(solEphSeed[:])
+	v.SolicitacaoAcesso.PacketHex = hex.EncodeToString(solRaw)
+
+	// RESPOSTA_SOLICITACAO (aprovada, Token selado para reply_pub)
+	resp, err := RespostaAprovadaDeterministic(keys.ElectionID, pid, 2, replyPub, "K7M9", respEphSeed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respPkt, err := resp.MarshalSigned(keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respRaw, err := respPkt.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.RespostaSolicitacao.Seq = 2
+	v.RespostaSolicitacao.Token = "K7M9"
+	v.RespostaSolicitacao.EphSeedHex = hex.EncodeToString(respEphSeed[:])
+	v.RespostaSolicitacao.PacketHex = hex.EncodeToString(respRaw)
+
+	// ROL
+	rolPkt, err := (Rol{RolVer: 1, Nomes: []VotavelBLE{
+		{ElectorID: 3, Nome: "Caio Pereira", Unidade: "IPB Central"},
+		{ElectorID: 4, Nome: "Dora Mendes", Unidade: "IPB Jardins"},
+	}}).MarshalSigned(keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rolRaw, err := rolPkt.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.Rol.PacketHex = hex.EncodeToString(rolRaw)
+
 	return v
 }
 
@@ -314,6 +397,8 @@ func TestVetoresCruzadosV1(t *testing.T) {
 	wantCmp, gotCmp := want, got
 	wantCmp.Resultado.PacketHex = ""
 	gotCmp.Resultado.PacketHex = ""
+	wantCmp.Rol.PacketHex = "" // ROL também usa raw deflate (ver acima)
+	gotCmp.Rol.PacketHex = ""
 	wantJSON, _ := json.Marshal(wantCmp)
 	gotJSON, _ := json.Marshal(gotCmp)
 	if !bytes.Equal(wantJSON, gotJSON) {
@@ -338,6 +423,15 @@ func TestVetoresCruzadosV1(t *testing.T) {
 	}
 	if wantResPkt.Header != gotResPkt.Header || !bytes.Equal(wantResPkt.Payload, gotResPkt.Payload) {
 		t.Fatalf("regressão no payload canônico descomprimido de RESULTADO em %s!", path)
+	}
+	for _, par := range [][2]string{{want.Rol.PacketHex, got.Rol.PacketHex}} {
+		wr, _ := hex.DecodeString(par[0])
+		gr, _ := hex.DecodeString(par[1])
+		wp, err1 := DecodePacket(wr)
+		gp, err2 := DecodePacket(gr)
+		if err1 != nil || err2 != nil || wp.Header != gp.Header || !bytes.Equal(wp.Payload, gp.Payload) {
+			t.Fatalf("regressão no payload canônico descomprimido de ROL em %s!", path)
+		}
 	}
 
 	// Re-decodifica e verifica assinaturas/cifras carregadas do JSON.
@@ -387,5 +481,35 @@ func TestVetoresCruzadosV1(t *testing.T) {
 	}
 	if opened.Token != got.VotoEnvelope.Token || opened.VoteeID != got.VotoEnvelope.VoteeID {
 		t.Fatalf("voto do vetor diverge: %+v", opened)
+	}
+
+	// Mesa abre a SOLICITACAO_ACESSO; quem pediu abre o Token da resposta.
+	solRaw, _ := hex.DecodeString(got.SolicitacaoAcesso.PacketHex)
+	solPkt, err := DecodePacket(solRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ped, err := OpenSolicitacaoAcesso(keys, solPkt)
+	pedID := PedidoID(ped.PedidoNonce)
+	if err != nil || ped.ElectorID != got.SolicitacaoAcesso.ElectorID ||
+		hex.EncodeToString(pedID[:]) != got.SolicitacaoAcesso.PedidoIDHex {
+		t.Fatalf("SOLICITACAO_ACESSO do vetor diverge: %+v err=%v", ped, err)
+	}
+	respRaw, _ := hex.DecodeString(got.RespostaSolicitacao.PacketHex)
+	respPkt, err := DecodePacket(respRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := UnmarshalRespostaSolicitacao(respPkt.Payload, keys.SignPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs, _ := hex.DecodeString(got.SolicitacaoAcesso.ReplySeedHex)
+	replyPriv, err := ecdh.X25519().NewPrivateKey(rs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tok, err := resp.AbrirToken(replyPriv, keys.ElectionID); err != nil || tok != got.RespostaSolicitacao.Token {
+		t.Fatalf("Token selado do vetor não abriu: tok=%q err=%v", tok, err)
 	}
 }

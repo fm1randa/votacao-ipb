@@ -115,6 +115,8 @@ type BoardManagementSnapshot struct {
 	HasOpenRnd bool                 `json:"has_open_round"`
 	CanUndo    bool                 `json:"can_undo"`
 	LastOpDesc string               `json:"last_op_desc"`
+	// Fila única de Solicitações de acesso pendentes (BLE + Rede local).
+	Solicitacoes []SolicitacaoFilaSnapshot `json:"solicitacoes"`
 }
 
 // AtribuicaoSnapshot devolve o artigo do GTSI para exibição na cédula e na Mesa.
@@ -179,6 +181,7 @@ func (s *Session) Dispatch(rawJSON string) ActionResult {
 		PositionID int64   `json:"position_id"`
 		Indicados  []int64 `json:"indicados"`
 		Token      string  `json:"token"`
+		SolicitacaoID int64 `json:"solicitacao_id"`
 		Ref        string  `json:"ref"`
 		Addr       string  `json:"addr"`
 		Host       string  `json:"host"`
@@ -224,6 +227,12 @@ func (s *Session) Dispatch(rawJSON string) ActionResult {
 		return s.BoardSetEleicaoEncerrada(false)
 	case "board_report":
 		return s.BoardExportReport()
+	case "voter_solicitar_acesso":
+		return s.VoterSolicitarAcesso(uint32(req.ElectorID))
+	case "voter_consultar_solicitacao":
+		return s.VoterConsultarSolicitacao()
+	case "board_aprovar_solicitacao":
+		return s.BoardAprovarSolicitacao(req.SolicitacaoID)
 	case "voter_validate_token":
 		return s.VoterValidateToken(req.Token)
 	case "atribuicao_por_ref":
@@ -503,8 +512,8 @@ func (s *Session) BoardAddElector(nome, localNome string, nato bool, nascimento 
 		return s.errResultLocked(err.Error())
 	}
 	_ = s.st.EnsureTokens(ctx, s.congID)
-	s.logLocked("Cadastrado no rol: %s", nome)
-	return s.okResultLocked(nil)
+	// Difunde o rol atualizado (nomes que podem pedir acesso).
+	return s.syncBoardAndBroadcastLocked("Cadastrado no rol: " + nome)
 }
 
 func (s *Session) BoardDeleteElector(electorID int64) ActionResult {
@@ -654,6 +663,15 @@ func (s *Session) syncBoardAndBroadcastLocked(logMsg string) ActionResult {
 	if res := s.board.ResultadoPacket(); len(res) > 0 {
 		bcast = append(bcast, res)
 	}
+	if v := s.board.RolVer(); v != s.rolVerEnviado {
+		s.rolVerEnviado = v
+		bcast = append(bcast, s.board.RolPacket())
+	}
+	respostas, err := s.board.AtualizarSolicitacoes(context.Background())
+	if err != nil {
+		return s.errResultLocked(err.Error())
+	}
+	bcast = append(bcast, respostas...)
 	out := s.broadcastLocked(bcast, "")
 	s.broadcastWebIfRunningLocked()
 	s.logLocked("%s · difundido para %d par(es)", logMsg, len(out))
@@ -915,6 +933,7 @@ func (s *Session) buildBoardManagementLocked() *BoardManagementSnapshot {
 		HasOpenRnd: hasOpen,
 		CanUndo:    hasLastOp,
 		LastOpDesc: lastOp.Descricao,
+		Solicitacoes: s.solicitacoesFilaLocked(cong.ID),
 	}
 }
 

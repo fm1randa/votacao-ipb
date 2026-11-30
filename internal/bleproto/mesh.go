@@ -174,19 +174,28 @@ type RelayNode struct {
 	Dedupe  *DedupeCache
 	VoteBuf *VoteRelayBuffer
 
-	hasAnuncio  bool
-	anuncio     AnuncioMesa
-	anuncioRaw  []byte
-	hasCedula   bool
-	cedula      Cedula
-	cedulaHash  [32]byte
-	cedulaRaw   []byte
-	recibos     map[uint32]Recibos
-	recibosRaw  map[uint32][]byte
-	hasResult   bool
-	resultado   Resultado
-	resultRaw   []byte
+	hasAnuncio bool
+	anuncio    AnuncioMesa
+	anuncioRaw []byte
+	hasCedula  bool
+	cedula     Cedula
+	cedulaHash [32]byte
+	cedulaRaw  []byte
+	recibos    map[uint32]Recibos
+	recibosRaw map[uint32][]byte
+	hasResult  bool
+	resultado  Resultado
+	resultRaw  []byte
+
+	// Solicitação de acesso: rol difundido e respostas da Mesa (por pedido_id).
+	hasRol    bool
+	rol       Rol
+	rolRaw    []byte
+	respostas map[[8]byte]RespostaSolicitacao
 }
+
+// maxRespostasGuardadas limita a memória de respostas de terceiros num relay.
+const maxRespostasGuardadas = 256
 
 // NewRelayNode cria um nó pareado com as chaves públicas da Mesa.
 func NewRelayNode(signPub, encPub [32]byte) (*RelayNode, error) {
@@ -203,6 +212,7 @@ func NewRelayNode(signPub, encPub [32]byte) (*RelayNode, error) {
 		VoteBuf:    NewVoteRelayBuffer(DefaultVoteBufSize),
 		recibos:    make(map[uint32]Recibos),
 		recibosRaw: make(map[uint32][]byte),
+		respostas:  make(map[[8]byte]RespostaSolicitacao),
 	}, nil
 }
 
@@ -289,6 +299,34 @@ func (n *RelayNode) HandleIncoming(raw []byte) (relayRaw []byte, err error) {
 			return nil, ErrPacoteInvalido
 		}
 
+	case TypeSolicitacaoAcesso:
+		if len(pkt.Payload) != SolicitacaoPayloadSize {
+			return nil, ErrPacoteInvalido
+		}
+
+	case TypeRespostaSolicitacao:
+		resp, err := UnmarshalRespostaSolicitacao(pkt.Payload, n.SignPub)
+		if err != nil {
+			return nil, err
+		}
+		if prev, ok := n.respostas[resp.PedidoID]; !ok || resp.Seq > prev.Seq {
+			if !ok && len(n.respostas) >= maxRespostasGuardadas {
+				clear(n.respostas)
+			}
+			n.respostas[resp.PedidoID] = resp
+		}
+
+	case TypeRol:
+		rol, err := UnmarshalRol(pkt.Payload, n.SignPub)
+		if err != nil {
+			return nil, err
+		}
+		if !n.hasRol || rol.RolVer > n.rol.RolVer {
+			n.hasRol = true
+			n.rol = rol
+			n.rolRaw = append([]byte(nil), raw...)
+		}
+
 	default:
 		return nil, ErrPacoteInvalido
 	}
@@ -347,8 +385,20 @@ func (n *RelayNode) RespondToSync(peer PedidoSync) [][]byte {
 	if n.hasResult && n.resultado.ResultVer > peer.ResultVer {
 		out = append(out, append([]byte(nil), n.resultRaw...))
 	}
+	if n.hasRol {
+		out = append(out, append([]byte(nil), n.rolRaw...))
+	}
 	out = append(out, n.VoteBuf.Packets()...)
 	return out
+}
+
+// RolAtual devolve o último ROL validado (nomes que podem pedir acesso).
+func (n *RelayNode) RolAtual() (Rol, bool) { return n.rol, n.hasRol }
+
+// LookupResposta devolve a última RESPOSTA_SOLICITACAO validada para o pedido.
+func (n *RelayNode) LookupResposta(nonce [8]byte) (RespostaSolicitacao, bool) {
+	r, ok := n.respostas[PedidoID(nonce)]
+	return r, ok
 }
 
 // Anuncio devolve o último ANUNCIO_MESA validado.

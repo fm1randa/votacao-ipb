@@ -272,7 +272,7 @@ func TestVetoresEmbutidosBatemComTestdata(t *testing.T) {
 	if !res.OK {
 		t.Fatalf("VerifyVectorsJSON falhou: %s", res.Error)
 	}
-	if len(res.Checks) != 5 {
-		t.Fatalf("esperava 5 checks nos vetores, veio %d: %v", len(res.Checks), res.Checks)
+	if len(res.Checks) != 7 {
+		t.Fatalf("esperava 7 checks nos vetores, veio %d: %v", len(res.Checks), res.Checks)
 	}
 }
