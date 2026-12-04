@@ -46,7 +46,7 @@ func (s *Server) baseURL() string {
 
 // qrPNG serve o QR code da URL base — apontado no telão para acesso pelo celular.
 func (s *Server) qrPNG(w http.ResponseWriter, r *http.Request) {
-	png, err := qrcode.Encode(s.baseURL()+"/", qrcode.Medium, 512)
+	png, err := qrcode.Encode(s.baseURL()+"/", qrcode.Medium, 800)
 	if err != nil {
 		fail(w, err)
 		return
